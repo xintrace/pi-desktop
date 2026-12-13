@@ -10,6 +10,8 @@ import type {
   HostEnvelope,
   MobileAccessInfo
 } from '../shared/protocol'
+import { acceptsCommands, channelFrom, routeCommand, type RoutingContext } from './command-routing'
+import { listDirectories } from './directory-browse'
 import { listSystemFonts } from './fonts'
 import { checkoutBranch, createWorktree, readGitInfo } from './git'
 import { marketCatalog } from './market'
@@ -205,6 +207,11 @@ export class MobileAccessServer {
   private error: string | null = null
 
   constructor(private options: MobileAccessOptions) {}
+
+  /** 命令落点规则：与桌面窗口、独立 web 服务共用同一套判断 */
+  private routing(): RoutingContext {
+    return { scratchPath: scratchWorkspacePath(), exists: isExistingWorkspace }
+  }
 
   private code(): string {
     if (this.accessCode) return this.accessCode
@@ -537,16 +544,23 @@ export class MobileAccessServer {
 
     if (path === '/api/command' && method === 'POST') {
       const envelope = await readJson<CommandEnvelope>(req)
-      if (!envelope || typeof envelope.workspace !== 'string' || !envelope.command) {
+      const routed = routeCommand(envelope, this.routing())
+      if (!routed.ok && routed.reason === 'invalid') {
         sendJson(res, 400, { error: 'invalid envelope' })
         return
       }
-      if (!isExistingWorkspace(envelope.workspace)) {
+      if (!routed.ok) {
         sendJson(res, 400, { error: 'workspace does not exist' })
         return
       }
-      rememberWorkspace(envelope.workspace)
-      this.options.manager.send(envelope.workspace, envelope.command)
+      rememberWorkspace(routed.routed.workspace)
+      // 通道必须原样转发：新建会话被分到新通道，丢掉 channel 会让命令
+      // 落到主通道上，而渲染层的新通道永远等不到 ready/session，表现为「点了没反应」。
+      this.options.manager.send(
+        routed.routed.workspace,
+        routed.routed.command,
+        routed.routed.channel
+      )
       sendJson(res, 200, { ok: true })
       return
     }
@@ -575,15 +589,44 @@ export class MobileAccessServer {
       return
     }
 
+    // 手机上同样没有系统目录选择框：不给这个接口，「打开项目」就永远是空的，
+    // 没有项目自然也谈不上在项目里新建会话
+    if (path === '/api/fs/list' && method === 'POST') {
+      const input = await readJson<{ path?: unknown }>(req)
+      sendJson(
+        res,
+        200,
+        listDirectories({
+          path: typeof input.path === 'string' ? input.path : '',
+          workspace: getSettings().workspace,
+          recentWorkspaces: getSettings().recentWorkspaces
+        })
+      )
+      return
+    }
+
     if (path === '/api/workspace/validate' && method === 'POST') {
       const input = await readJson<{ path?: unknown }>(req)
       const candidate = typeof input.path === 'string' ? resolve(input.path.trim()) : ''
-      if (!candidate || !isExistingWorkspace(candidate)) {
+      // 草稿目录可能还没建出来（真正建目录发生在开会话时），它也必须算可用
+      if (!candidate || !acceptsCommands(candidate, this.routing())) {
         sendJson(res, 200, { ok: false })
         return
       }
       rememberWorkspace(candidate)
       sendJson(res, 200, { ok: true, path: candidate })
+      return
+    }
+
+    if (path === '/api/channel/close' && method === 'POST') {
+      const input = await readJson<{ channel?: unknown }>(req)
+      const channel = channelFrom(input.channel)
+      if (!channel) {
+        sendJson(res, 400, { error: 'invalid channel' })
+        return
+      }
+      this.options.manager.disposeChannel(channel)
+      sendJson(res, 200, { ok: true })
       return
     }
 

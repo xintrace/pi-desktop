@@ -30,6 +30,7 @@ import type {
   RefFileData
 } from '../shared/protocol'
 import { getSettings, initSettings, rememberWorkspace, updateSettings } from './settings'
+import { acceptsCommands, resolveChannel, type RoutingContext } from './command-routing'
 import { isExistingWorkspace, WorkspaceManager } from './workspace-manager'
 import {
   createWorktree,
@@ -118,6 +119,12 @@ let browserError: string | null = null
 let browserSessionReady = false
 
 const BROWSER_PARTITION = 'persist:pi-browser'
+
+/** 命令落点规则：三个宿主共用一套，避免只有某端能新建会话 */
+const routingContext: RoutingContext = {
+  scratchPath: scratchWorkspacePath(),
+  exists: (path) => isExistingWorkspace(path)
+}
 
 function log(line: string): void {
   console.log(line)
@@ -697,8 +704,9 @@ async function configureMobileAccess(input: {
 function registerIpc(): void {
   ipcMain.on('pi:send', (_event, envelope: CommandEnvelope) => {
     if (!envelope || typeof envelope.workspace !== 'string' || !envelope.command) return
-    const channel = typeof envelope.channel === 'string' && envelope.channel ? envelope.channel : envelope.workspace
-    if (!isExistingWorkspace(envelope.workspace)) {
+    const channel = resolveChannel(envelope.workspace, envelope.channel)
+    // 草稿目录允许还不存在：agent host 会在开会话时把它建回来
+    if (!acceptsCommands(envelope.workspace, routingContext)) {
       broadcast(
         envelope.workspace,
         {
