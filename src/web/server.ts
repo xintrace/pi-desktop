@@ -5,15 +5,15 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   realpathSync,
   statSync,
   writeFileSync
 } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { homedir, networkInterfaces } from 'node:os'
+import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib'
 import { WebSocket, WebSocketServer } from 'ws'
 import type {
   CommandEnvelope,
@@ -33,6 +33,8 @@ import {
 import { initMarket, marketCatalog } from '../main/market'
 import { listAvailableOpeners, openWithApp } from '../main/openers'
 import { scratchWorkspacePath } from '../main/scratch'
+import { acceptsCommands, resolveChannel, type RoutingContext } from '../main/command-routing'
+import { listDirectories } from '../main/directory-browse'
 import { getSettings, initSettings, rememberWorkspace, updateSettings } from '../main/settings'
 import { isExistingWorkspace, WorkspaceManager } from '../main/workspace-manager'
 import {
@@ -51,6 +53,8 @@ import {
   stopScheduledTasks,
   updateScheduledTask
 } from '../main/scheduled-tasks'
+import { httpUrl } from './addresses'
+import { isTrustedLocalRequest } from './local-access'
 
 const execFileAsync = promisify(execFile)
 const MAX_BODY_BYTES = 32 * 1024 * 1024
@@ -77,6 +81,74 @@ const MIME_TYPES: Record<string, string> = {
   '.woff2': 'font/woff2'
 }
 
+/**
+ * 这些扩展名都是文本，压缩收益大。图片、字体本身已经压过，
+ * 再压一遍只会浪费 CPU，所以不放进这个集合。
+ */
+const COMPRESSIBLE_EXTENSIONS = new Set([
+  '.css',
+  '.html',
+  '.htm',
+  '.js',
+  '.json',
+  '.map',
+  '.svg',
+  '.webmanifest'
+])
+
+/** 太小的响应压缩后反而更大，直接发原文 */
+const COMPRESS_MIN_BYTES = 1024
+
+type ContentEncoding = 'br' | 'gzip'
+
+/**
+ * 压缩结果按「文件 + 修改时间 + 算法」缓存。入口脚本 1.3 MB，
+ * 每次请求现压要几十毫秒；构建产物带哈希且不可变，缓存命中率接近 100%。
+ */
+const compressionCache = new Map<string, { body: Buffer; encoding: ContentEncoding }>()
+const COMPRESSION_CACHE_LIMIT = 32
+
+/** 按 Accept-Encoding 的 q 值挑一个算法，未声明支持时返回 null */
+function pickContentEncoding(header: string | undefined): ContentEncoding | null {
+  if (!header) return null
+  const weights = new Map<string, number>()
+  for (const part of header.split(',')) {
+    const [rawName, ...params] = part.trim().split(';')
+    const name = rawName.trim().toLowerCase()
+    if (!name) continue
+    let weight = 1
+    for (const param of params) {
+      const match = /^\s*q\s*=\s*([0-9.]+)\s*$/i.exec(param)
+      if (match) weight = Number(match[1])
+    }
+    weights.set(name, Number.isFinite(weight) ? weight : 0)
+  }
+  // * 表示「其它未列出的编码」，br 与 gzip 已被显式列出时以显式值为准
+  const wildcard = weights.get('*') ?? 0
+  const weightOf = (name: ContentEncoding): number => {
+    const explicit = weights.get(name)
+    if (explicit !== undefined) return explicit
+    return wildcard
+  }
+  const brotli = weightOf('br')
+  const gzip = weightOf('gzip')
+  if (brotli > 0 && brotli >= gzip) return 'br'
+  if (gzip > 0) return 'gzip'
+  return null
+}
+
+function compressForEncoding(body: Buffer, encoding: ContentEncoding): Buffer {
+  if (encoding === 'br') {
+    return brotliCompressSync(body, {
+      params: {
+        [zlibConstants.BROTLI_PARAM_QUALITY]: 5,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: body.length
+      }
+    })
+  }
+  return gzipSync(body, { level: 6 })
+}
+
 /** HTML 预览走带令牌的独立路径，便于相对资源按文件所在目录解析 */
 const PREVIEW_PATH_PREFIX = '/preview/'
 const PREVIEW_TOKEN_TTL = 12 * 60 * 60 * 1000
@@ -91,6 +163,8 @@ interface WebServerOptions {
   host?: string
   port?: number
   token?: string
+  /** 未配置令牌时自动生成一个随机令牌，供非本机监听使用 */
+  generateToken?: boolean
   allowedOrigins?: string[]
 }
 
@@ -100,6 +174,8 @@ export interface RunningWebServer {
   port: number
   url: string
   token: string | null
+  /** 是否为本次启动自动生成的令牌 */
+  generatedToken: boolean
   close: () => Promise<void>
 }
 
@@ -170,17 +246,6 @@ function safeEqual(left: string, right: string): boolean {
   const a = Buffer.from(left)
   const b = Buffer.from(right)
   return a.length === b.length && timingSafeEqual(a, b)
-}
-
-function localAddresses(): string[] {
-  const found = new Set<string>()
-  for (const entries of Object.values(networkInterfaces())) {
-    for (const entry of entries ?? []) {
-      if (entry.family !== 'IPv4' || entry.internal) continue
-      found.add(entry.address)
-    }
-  }
-  return [...found]
 }
 
 function normalizeBrowserPath(path: string): string | null {
@@ -381,11 +446,14 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
   )
   const host = options.host ?? process.env.PI_HARNESS_WEB_HOST ?? '127.0.0.1'
   const port = Number(options.port ?? process.env.PI_HARNESS_WEB_PORT ?? DEFAULT_PORT)
-  const token =
+  const configuredToken =
     options.token ??
     process.env.PI_HARNESS_WEB_TOKEN ??
     process.env.PI_HARNESS_WEB_PASSWORD ??
     ''
+  // 公网隧道会把服务暴露给任何拿到地址的人，因此开启时必须有令牌
+  const generatedToken = !configuredToken && options.generateToken === true
+  const token = configuredToken || (generatedToken ? randomBytes(24).toString('base64url') : '')
   const allowRemoteWithoutToken = process.env.PI_HARNESS_WEB_ALLOW_REMOTE === '1'
   const allowedOrigins = new Set(
     (options.allowedOrigins ?? (process.env.PI_HARNESS_WEB_ALLOWED_ORIGINS ?? '').split(','))
@@ -395,11 +463,11 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
 
   if (!isLoopback(host) && !token && !allowRemoteWithoutToken) {
     throw new Error(
-      `监听 ${host} 会暴露高权限 Agent。请设置 PI_HARNESS_WEB_TOKEN，或仅在明确知情时设置 PI_HARNESS_WEB_ALLOW_REMOTE=1。`
+      `Listening on ${host} exposes a high-privilege agent. Set PI_HARNESS_WEB_TOKEN, or set PI_HARNESS_WEB_ALLOW_REMOTE=1 only when you accept the risk.`
     )
   }
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error(`无效端口：${String(port)}`)
+    throw new Error(`Invalid port: ${String(port)}`)
   }
 
   mkdirSync(dataDir, { recursive: true })
@@ -420,6 +488,12 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
 
   const eventClients = new Set<WebSocket>()
   let closing = false
+
+  /** 命令落点规则与桌面端、手机访问服务共用，避免只有某一端能新建会话 */
+  const routingContext: RoutingContext = {
+    scratchPath: scratchWorkspacePath(),
+    exists: (path) => isExistingWorkspace(path)
+  }
 
   const manager = new WorkspaceManager({
     hostPath: join(appRoot, 'src', 'agent-host', 'index.mjs'),
@@ -481,6 +555,9 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
 
   const authorized = (req: IncomingMessage): boolean => {
     if (!token) return true
+    // 本机访问不再要求令牌：能连进来的人本来就能直接读这台电脑上的文件。
+    // Host 必须也是回环名，否则会退化成 DNS rebinding 的突破口。
+    if (isTrustedLocalRequest(req)) return true
     const supplied = cookieValue(req, SESSION_COOKIE)
     if (supplied && safeEqual(supplied, token)) return true
     const header = req.headers.authorization
@@ -656,7 +733,6 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
       const extension = extname(target).toLowerCase()
       const headers: Record<string, string | number> = {
         'Content-Type': MIME_TYPES[extension] ?? 'application/octet-stream',
-        'Content-Length': body.length,
         'Cache-Control': target.endsWith('index.html')
           ? 'no-cache'
           : 'public, max-age=31536000, immutable',
@@ -668,8 +744,31 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
         headers['Content-Security-Policy'] =
           "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; connect-src 'self' ws: wss:; font-src 'self' data:; frame-src https: http:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
       }
+      // 文本资源按浏览器声明的编码压缩；图片和字体不压，避免白费 CPU
+      let payload: Buffer = body
+      const requested = req.headers['accept-encoding']
+      const encoding = COMPRESSIBLE_EXTENSIONS.has(extension)
+        ? pickContentEncoding(
+            Array.isArray(requested) ? requested.join(',') : requested
+          )
+        : null
+      if (encoding && body.length >= COMPRESS_MIN_BYTES) {
+        const cacheKey = `${target}:${statSync(target).mtimeMs}:${encoding}`
+        const cached = compressionCache.get(cacheKey)
+        if (cached) {
+          payload = cached.body
+        } else {
+          payload = compressForEncoding(body, encoding)
+          if (compressionCache.size >= COMPRESSION_CACHE_LIMIT) compressionCache.clear()
+          compressionCache.set(cacheKey, { body: payload, encoding })
+        }
+        headers['Content-Encoding'] = encoding
+        // 压缩结果随请求头变化，必须声明 Vary，否则 CDN/代理会串味
+        headers.Vary = 'Accept-Encoding'
+      }
+      headers['Content-Length'] = payload.length
       res.writeHead(200, headers)
-      res.end(req.method === 'HEAD' ? undefined : body)
+      res.end(req.method === 'HEAD' ? undefined : payload)
     } catch {
       sendJson(res, 404, { error: 'not found' })
     }
@@ -721,14 +820,12 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
       }
       // 草稿目录是内置虚拟工作区：用户删掉它之后仍然要能重新开会话，
       // 真正的创建发生在 agent host 建会话时。
-      const isScratch = resolve(envelope.workspace) === resolve(scratchWorkspacePath())
-      if (!isScratch && !isExistingWorkspace(envelope.workspace)) {
+      if (!acceptsCommands(envelope.workspace, routingContext)) {
         sendJson(res, 400, { error: 'workspace does not exist' })
         return
       }
       rememberWorkspace(envelope.workspace)
-      const channel =
-        typeof envelope.channel === 'string' && envelope.channel ? envelope.channel : envelope.workspace
+      const channel = resolveChannel(envelope.workspace, envelope.channel)
       manager.send(envelope.workspace, envelope.command, channel)
       sendJson(res, 200, { ok: true })
       return
@@ -755,7 +852,8 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
     if (path === '/api/workspace/validate' && method === 'POST') {
       const input = await readJson<{ path?: unknown }>(req)
       const candidate = typeof input.path === 'string' ? resolve(input.path.trim()) : ''
-      if (!candidate || !isExistingWorkspace(candidate)) {
+      // 草稿目录可以还不存在：目录由 agent host 真正开会话时创建
+      if (!candidate || !acceptsCommands(candidate, routingContext)) {
         sendJson(res, 200, { ok: false })
         return
       }
@@ -777,53 +875,15 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
     // Web 版没有系统目录选择框，这里给前端提供只列目录的浏览接口
     if (path === '/api/fs/list' && method === 'POST') {
       const input = await readJson<{ path?: unknown }>(req)
-      const home = homedir()
-      const requested = typeof input.path === 'string' ? input.path.trim() : ''
-      const target = resolve(requested || getSettings().workspace || home)
-      if (!existsSync(target) || !statSync(target).isDirectory()) {
-        sendJson(res, 200, { ok: false, error: '目录不存在或不可访问' })
-        return
-      }
-      let names: string[] = []
-      try {
-        names = readdirSync(target)
-      } catch (cause) {
-        sendJson(res, 200, { ok: false, error: `无法读取目录：${String(cause)}` })
-        return
-      }
-      const entries = names
-        .filter((name) => {
-          try {
-            return statSync(join(target, name)).isDirectory()
-          } catch {
-            return false
-          }
+      sendJson(
+        res,
+        200,
+        listDirectories({
+          path: typeof input.path === 'string' ? input.path : '',
+          workspace: getSettings().workspace,
+          recentWorkspaces: getSettings().recentWorkspaces
         })
-        .sort((left, right) => {
-          const hidden = Number(left.startsWith('.')) - Number(right.startsWith('.'))
-          return hidden !== 0 ? hidden : left.localeCompare(right)
-        })
-        .slice(0, 500)
-        .map((name) => ({ name, path: join(target, name) }))
-      const parent = dirname(target)
-      const places = [
-        { name: '主目录', path: home },
-        ...getSettings().recentWorkspaces.slice(0, 8).map((item) => ({
-          name: basename(item) || item,
-          path: item
-        }))
-      ].filter(
-        (place, index, all) =>
-          existsSync(place.path) && all.findIndex((item) => item.path === place.path) === index
       )
-      sendJson(res, 200, {
-        ok: true,
-        path: target,
-        parent: parent === target ? null : parent,
-        home,
-        places,
-        entries
-      })
       return
     }
 
@@ -1258,13 +1318,8 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
 
   const displayHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host
   const resolvedPort = (server.address() as { port: number }).port
-  const url = `http://${displayHost}:${resolvedPort}`
+  const url = httpUrl(displayHost, resolvedPort)
   log(`[web] listening on ${url}`)
-  if (host === '0.0.0.0' || host === '::') {
-    for (const address of localAddresses()) {
-      log(`[web] LAN: http://${address}:${resolvedPort}`)
-    }
-  }
 
   const close = async (): Promise<void> => {
     if (closing) return
@@ -1286,6 +1341,7 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
     port: resolvedPort,
     url,
     token: token || null,
+    generatedToken,
     close
   }
 }

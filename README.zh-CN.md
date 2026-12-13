@@ -82,19 +82,39 @@ npm install
 npm run web
 ```
 
-`npm run web` 会编译前端与后端，然后启动 `http://127.0.0.1:30141`。也可以分开执行：
+`npm run web` 会编译前端与后端，然后监听全部网卡（默认 `::`），并打印公网 IP、局域网地址与访问令牌。也可以分开执行：
 
 ```bash
 npm run web:build
 npm run web:start
 ```
 
-没有设置访问令牌时，`web:start` 会自动打开本机地址。增加 `--no-open` 可以只在终端启动，
-也可以通过参数修改监听地址与端口：
+启动输出示例：
+
+```text
+[web] listening on http://127.0.0.1:30141
+[web] local:  http://127.0.0.1:30141
+[web] public: http://[2409:8a55:xxxx::1]:30141
+[web] lan:    http://192.168.0.199:30141
+[web] egress: 120.229.x.x (carrier egress address; forward port 30141 on the router to reach this machine)
+[web] token:  xxxxxxxx (generated for this run)
+```
+
+终端输出固定为英文，中文说明只出现在本文档里。
+
+给的地址就是 IP，不用域名、也不用隧道。IPv6 是运营商直接分配的公网地址，其他设备可直接连；
+IPv4 是运营商出口地址，通常不指向本机，需要路由器端口映射后才能真正访问。
+**本机访问（127.0.0.1、localhost、::1）不需要令牌**，直接打开 `http://127.0.0.1:30141` 即可。
+局域网与公网地址需要令牌：未设置 `PI_HARNESS_WEB_TOKEN` 时会自动生成一个并打印在终端。
+只想在本机使用时加 `--local`（或设置 `PI_HARNESS_WEB_LOCAL=1`），只监听 127.0.0.1：
 
 ```bash
-npm run web:start -- --host 127.0.0.1 --port 8080 --no-open
+npm run web:start -- --local --port 8080 --no-open
 ```
+
+免令牌只对「来自回环地址、且 Host 是回环名」的请求生效，防止恶意网页把自己的域名解析到
+127.0.0.1 后绕过令牌。拿到地址和令牌的人可以操作这台电脑上的 Agent，不要外传。
+开发模式 `npm run web:dev` 只监听本机（页面由 Vite 提供），需要公网地址请用 `web:start`。
 
 ### 打开项目与使用界面
 
@@ -109,23 +129,26 @@ npm run web:start -- --host 127.0.0.1 --port 8080 --no-open
 
 ### 从其他设备访问
 
-监听非本机地址时必须设置访问令牌：
+默认启动已经给出公网 IP 与局域网地址，无需额外配置。要固定令牌（自动生成的令牌每次启动都会变）
+可以自己指定一个：
 
 ```bash
 PI_HARNESS_WEB_TOKEN='替换为足够长的随机令牌' \
-  npm run web:start -- --host 0.0.0.0 --port 30141 --no-open
+  npm run web:start -- --port 30141 --no-open
 ```
 
 打开 `http://<服务地址>:30141`，在登录页输入令牌即可；也可以首次访问
 `http://<服务地址>:30141/?token=<令牌>`，通过查询参数换取 HttpOnly 会话 Cookie。
+同一台电脑上打开 `http://127.0.0.1:30141` 无需令牌。
 
 CLI 参数与环境变量：
 
 | 变量 | 作用 |
 | --- | --- |
-| `PI_HARNESS_WEB_HOST` | 监听地址，默认 `127.0.0.1` |
+| `PI_HARNESS_WEB_HOST` | 监听地址，默认 `::`（全部网卡） |
 | `PI_HARNESS_WEB_PORT` | 监听端口，默认 `30141` |
-| `PI_HARNESS_WEB_TOKEN` | 访问令牌；非本机监听时必填 |
+| `PI_HARNESS_WEB_TOKEN` | 局域网/公网访问令牌；本机免令牌，未设置时自动生成 |
+| `PI_HARNESS_WEB_LOCAL` | 设为 `1` 时只监听本机，等同于 `--local` |
 | `PI_HARNESS_WEB_DATA` | Web 设置、插件市场缓存与日志目录 |
 | `PI_HARNESS_WEB_ALLOW_REMOTE` | 明确允许无令牌监听非本机地址，取值 `1` |
 | `PI_HARNESS_WEB_ALLOWED_ORIGINS` | 开发代理允许的 Origin，逗号分隔 |
@@ -140,7 +163,8 @@ npm run web:dev
 ```
 
 Vite 前端默认监听 `30141`，把 `/api` 代理到 `30142` 后端；渲染端代码热更新，服务端代码变化时后端
-自动重启。可以通过 `PI_HARNESS_WEB_DEV_PORT` 与 `PI_HARNESS_WEB_BACKEND_PORT` 修改两个端口。
+自动重启。开发模式只监听本机，需要公网地址请用 `web:start`。可以通过 `PI_HARNESS_WEB_DEV_PORT`
+与 `PI_HARNESS_WEB_BACKEND_PORT` 修改两个端口。
 
 生产模式的 `web:start` 只会在启动时加载一次后端构建结果。执行 `npm run web:build` 后需要重启服务，
 后端改动才会生效；`npm run web` 会把编译和启动合并为一条命令。
@@ -313,7 +337,7 @@ npm run dev
 npm run typecheck  # TypeScript 静态检查
 npm run build      # 编译 main / preload / renderer
 npm run web:build  # 编译 Web 前端与独立 Web 服务
-npm run web:start  # 启动 Web 服务，默认 http://127.0.0.1:30141
+npm run web:start  # 监听全部网卡并打印公网 IP / 局域网地址
 npm run dist       # 生成未签名的 macOS arm64 .app 与 .dmg（release/）
 ```
 

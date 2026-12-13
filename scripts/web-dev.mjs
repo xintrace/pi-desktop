@@ -38,6 +38,8 @@ async function startBackend() {
       PI_HARNESS_WEB_HOST: '127.0.0.1',
       PI_HARNESS_WEB_PORT: String(backendPort),
       PI_HARNESS_WEB_NO_OPEN: '1',
+      // 开发模式后端只给 Vite 代理用，公网直连会绕过前端热更新，因此固定只监听本机
+      PI_HARNESS_WEB_LOCAL: '1',
       PI_HARNESS_WEB_ALLOWED_ORIGINS: [frontendUrl, backendUrl].join(',')
     }
   })
@@ -91,7 +93,8 @@ const vite = await createServer({
 await vite.listen()
 
 console.log(`\nPi Desktop Web dev: ${frontendUrl}`)
-console.log(`API backend: ${backendUrl}\n`)
+console.log(`API backend: ${backendUrl}`)
+console.log('Dev mode listens on loopback only; use npm run web:start for a public address.\n')
 
 async function stop() {
   if (stopping) return

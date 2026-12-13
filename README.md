@@ -97,20 +97,43 @@ npm install
 npm run web
 ```
 
-`npm run web` builds the frontend and backend, then starts the server at
-`http://127.0.0.1:30141`. To build and launch separately:
+`npm run web` builds the frontend and backend, then listens on every interface (default `::`) and
+prints the public IP, LAN addresses and access token. To build and launch separately:
 
 ```bash
 npm run web:build
 npm run web:start
 ```
 
-`web:start` opens the local address automatically when no access token is configured. Pass `--no-open`
-to keep it in the terminal, or override the listener:
+Example startup output:
+
+```text
+[web] listening on http://127.0.0.1:30141
+[web] local:  http://127.0.0.1:30141
+[web] public: http://[2409:8a55:xxxx::1]:30141
+[web] lan:    http://192.168.0.199:30141
+[web] egress: 120.229.x.x (carrier egress address; forward port 30141 on the router to reach this machine)
+[web] token:  xxxxxxxx (generated for this run)
+```
+
+Terminal output is English only; the Chinese README carries the same explanation.
+
+Addresses are plain IPs — no domain and no tunnel. A carrier-assigned IPv6 address is reachable
+directly from other devices. The IPv4 shown is the carrier egress address, which usually does not point
+at this machine until the router forwards the port. **Local access (127.0.0.1, localhost, ::1) needs no
+token** — just open `http://127.0.0.1:30141`. LAN and public addresses require it; when
+`PI_HARNESS_WEB_TOKEN` is unset a random token is generated and printed. Pass `--local` (or set
+`PI_HARNESS_WEB_LOCAL=1`) to listen on 127.0.0.1 only:
 
 ```bash
-npm run web:start -- --host 127.0.0.1 --port 8080 --no-open
+npm run web:start -- --local --port 8080 --no-open
 ```
+
+The token exemption only applies to requests from a loopback peer whose Host is a loopback name, so a
+malicious page cannot point its own domain at 127.0.0.1 and skip the token. Anyone holding the address
+and the token can drive the agent on this computer, so do not share them.
+`npm run web:dev` listens locally only (Vite serves the page); use `web:start` when you need a public
+address.
 
 ### Open a project and use the web UI
 
@@ -127,23 +150,26 @@ native update installation and native file pickers are not available in the Web 
 
 ### Remote access
 
-Use an access token whenever the server listens on a non-loopback address:
+The default startup already prints the public IP and LAN addresses. To pin the token (the generated one
+changes on every restart), set it yourself:
 
 ```bash
 PI_HARNESS_WEB_TOKEN='replace-with-a-long-random-token' \
-  npm run web:start -- --host 0.0.0.0 --port 30141 --no-open
+  npm run web:start -- --port 30141 --no-open
 ```
 
 Open `http://<server-address>:30141`, enter the token on the login page, or use
 `http://<server-address>:30141/?token=<token>` once to establish the HttpOnly session cookie.
+On the same computer, `http://127.0.0.1:30141` opens without a token.
 
 Configuration is available through CLI flags and environment variables:
 
 | Variable | Purpose |
 | --- | --- |
-| `PI_HARNESS_WEB_HOST` | Listener address, default `127.0.0.1` |
+| `PI_HARNESS_WEB_HOST` | Listener address, default `::` (all interfaces) |
 | `PI_HARNESS_WEB_PORT` | Listener port, default `30141` |
-| `PI_HARNESS_WEB_TOKEN` | Access token, required for a non-loopback listener |
+| `PI_HARNESS_WEB_TOKEN` | LAN/public access token; local access is exempt, generated when unset |
+| `PI_HARNESS_WEB_LOCAL` | Set to `1` to listen on loopback only, same as `--local` |
 | `PI_HARNESS_WEB_DATA` | Web settings, market cache and log directory |
 | `PI_HARNESS_WEB_ALLOW_REMOTE` | Explicitly allow a non-loopback listener without a token when set to `1` |
 | `PI_HARNESS_WEB_ALLOWED_ORIGINS` | Comma-separated origins allowed by the development proxy |
@@ -158,7 +184,8 @@ npm run web:dev
 ```
 
 The Vite frontend listens on `30141`, proxies `/api` to the backend on `30142`, hot-reloads renderer code
-and restarts the backend when server code changes. Use `PI_HARNESS_WEB_DEV_PORT` and
+and restarts the backend when server code changes. Development mode listens on loopback only; use
+`web:start` when you need a public address. Use `PI_HARNESS_WEB_DEV_PORT` and
 `PI_HARNESS_WEB_BACKEND_PORT` to change those ports.
 
 The production `web:start` process loads the built backend once. After running `npm run web:build`, restart
@@ -350,7 +377,7 @@ Other commands:
 npm run typecheck  # TypeScript checks
 npm run build      # build main / preload / renderer
 npm run web:build  # build the web UI and standalone web server
-npm run web:start  # serve at http://127.0.0.1:30141
+npm run web:start  # listen on all interfaces and print public IP / LAN addresses
 npm run dist       # unsigned macOS arm64 .app and .dmg in release/
 ```
 
