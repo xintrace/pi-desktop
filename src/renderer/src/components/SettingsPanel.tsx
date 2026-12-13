@@ -18,6 +18,7 @@ import { AppearanceSettings } from './settings/AppearanceSettings'
 import { RemoteAccessSettings } from './settings/RemoteAccessSettings'
 import { PiLogo } from './PiLogo'
 import { UpdateNotesDialog } from './UpdateNotesDialog'
+import { IS_APPLE_PLATFORM, shortcutKeys } from '../lib/shortcut-labels'
 
 type Tab =
   | 'general'
@@ -2652,19 +2653,23 @@ function ArchiveTab(): ReactElement {
 }
 
 const SHORTCUTS: Array<{ keys: string[]; label: string; hint?: string }> = [
-  { keys: ['⌘', 'K'], label: '打开或关闭命令面板', hint: 'Windows / Linux 用 Ctrl + K' },
-  { keys: ['⌘', 'N'], label: '新建会话' },
-  { keys: ['⌘', 'B'], label: '收起或展开会话栏' },
-  { keys: ['⌘', 'J'], label: '打开或关闭文件面板' },
-  { keys: ['⌘', '⇧', 'B'], label: '打开内置浏览器' },
-  { keys: ['⌘', '⇧', 'L'], label: '聚焦输入框' },
-  { keys: ['⌘', '⇧', 'M'], label: '切换下一个模型', hint: '加按 Option 反向循环' },
-  { keys: ['⌘', '⇧', '1'], label: '切换到对话' },
-  { keys: ['⌘', '⇧', '2'], label: '切换到轨迹' },
-  { keys: ['⌘', '⇧', '3'], label: '切换到子代理' },
-  { keys: ['⌘', '⇧', '4'], label: '切换到产物' },
-  { keys: ['⌘', '⇧', '5'], label: '切换到任务' },
-  { keys: ['⌘', '⇧', '6'], label: '切换到定时任务' }
+  { keys: shortcutKeys('K'), label: '打开或关闭命令面板' },
+  { keys: shortcutKeys('N'), label: '新建会话' },
+  { keys: shortcutKeys('B'), label: '收起或展开会话栏' },
+  { keys: shortcutKeys('J'), label: '打开或关闭文件面板' },
+  { keys: shortcutKeys('B', { shift: true }), label: '打开内置浏览器' },
+  { keys: shortcutKeys('L', { shift: true }), label: '聚焦输入框' },
+  {
+    keys: shortcutKeys('M', { shift: true }),
+    label: '切换下一个模型',
+    hint: IS_APPLE_PLATFORM ? '加按 Option 反向循环' : '加按 Alt 反向循环'
+  },
+  { keys: shortcutKeys('1', { shift: true }), label: '切换到对话' },
+  { keys: shortcutKeys('2', { shift: true }), label: '切换到轨迹' },
+  { keys: shortcutKeys('3', { shift: true }), label: '切换到子代理' },
+  { keys: shortcutKeys('4', { shift: true }), label: '切换到产物' },
+  { keys: shortcutKeys('5', { shift: true }), label: '切换到任务' },
+  { keys: shortcutKeys('6', { shift: true }), label: '切换到定时任务' }
 ]
 
 function ShortcutsTab(): ReactElement {

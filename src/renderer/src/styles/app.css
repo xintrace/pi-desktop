@@ -5619,6 +5619,13 @@ body.is-sidebar-resizing {
   flex-direction: column;
   gap: 2px;
   margin-top: 4px;
+  /*
+   * flex-basis:100% 只是起点。行内是「长路径 + 标签 + 增删数 + Diff」，
+   * 默认 min-width:auto 会按最长路径撑出容器宽度，窄屏上整块溢出聊天列，
+   * Diff 按钮直接跑到屏幕外，手机上点不到。这里允许收窄，让路径走省略号。
+   */
+  min-width: 0;
+  max-width: 100%;
 }
 .turn-summary {
   flex-wrap: wrap;
@@ -5626,6 +5633,7 @@ body.is-sidebar-resizing {
 .turn-file {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 .turn-file-row {
   display: flex;
@@ -5641,6 +5649,8 @@ body.is-sidebar-resizing {
   cursor: pointer;
   text-align: left;
   width: 100%;
+  /* 同上：宽路径必须能被压缩，否则 100% 也被 min-content 顶开 */
+  min-width: 0;
 }
 .turn-file-row:hover {
   background: var(--hover);
@@ -10984,7 +10994,12 @@ html[data-runtime='web'] .web-unsupported {
   }
 }
 
-@media (hover: none) {
+/*
+ * 触屏判定要看两件事：有没有 hover，以及指针是不是粗的。
+ * 带触摸屏的笔记本仍然 hover:hover，只按 hover 判会漏掉它们的触控操作；
+ * 平板接鼠标又会把 pointer 变成 fine，所以两条媒体查询各补一份规则。
+ */
+@media (hover: none), (any-pointer: coarse) {
   .workspace-actions,
   .ws-action,
   .session-actions,
@@ -10997,6 +11012,29 @@ html[data-runtime='web'] .web-unsupported {
   .workspace-actions,
   .ws-action {
     pointer-events: auto;
+  }
+
+  /*
+   * 触屏没有 hover，`:hover` 永远不会触发，而这两个操作组是靠
+   * display:none → inline-flex 切换的，只改 opacity 等于永远不显示。
+   * 手机用户就再也点不到「归档 / 更多」，所以这里要显式放出来。
+   */
+  /* 选择器要和 :hover 那条规则同级，否则 display:none 仍然胜出 */
+  .session-subitem .session-actions,
+  .flat-session .flat-session-actions {
+    display: inline-flex;
+  }
+
+  /* 会话行的状态点要让位，否则会和放出来的按钮叠在一起 */
+  .session-subitem .session-flag,
+  .flat-session .flat-running-dot {
+    visibility: hidden;
+  }
+
+  /* 20px 对指腹太窄，触屏上放大到 28px 并保持视觉密度 */
+  .session-action {
+    width: 28px;
+    height: 28px;
   }
 
   .workspace-new {
@@ -11627,6 +11665,42 @@ html[data-runtime='web'] .web-unsupported {
   display: flex;
   flex: 0 0 auto;
   gap: 6px;
+}
+
+/* 事件流断开提示：和数据无关，克制一点，但必须一眼看见 */
+.connection-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 18px 0;
+  padding: 8px 12px;
+  border: 0.5px solid var(--border-1);
+  border-radius: 8px;
+  background: var(--bg-2, color-mix(in srgb, var(--label-1) 4%, transparent));
+  color: var(--label-2);
+  font-size: calc(var(--ui-size) - 1px);
+}
+.connection-banner.is-lost {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--border-2));
+  background: var(--danger-soft, color-mix(in srgb, var(--danger) 8%, transparent));
+  color: var(--danger, #b71c1c);
+}
+.connection-banner-copy {
+  flex: 1;
+  min-width: 0;
+}
+.connection-banner.is-connecting svg {
+  animation: connection-spin 1.4s linear infinite;
+}
+@keyframes connection-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .connection-banner.is-connecting svg {
+    animation: none;
+  }
 }
 
 /* 二进制产物的体量：没有行号可加，用地道的文件大小代替 */

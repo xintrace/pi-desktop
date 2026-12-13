@@ -9,6 +9,7 @@ import type {
   RefFileData
 } from '../../shared/protocol'
 import { pickPath } from './lib/workspace-picker'
+import { setConnectionState } from './lib/connection-status'
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const MAX_TEXT_BYTES = 256 * 1024
@@ -102,6 +103,7 @@ export function installWebBridge(): void {
     const socket = new WebSocket(`${protocol}//${window.location.host}/api/events`)
     socket.onopen = () => {
       reconnectDelay = 1000
+      setConnectionState('open')
     }
     socket.onmessage = (event) => {
       try {
@@ -128,6 +130,8 @@ export function installWebBridge(): void {
     }
     socket.onclose = () => {
       if (reconnectTimer !== null) return
+      // 断开后面板先给出可见提示，重连成功再撤掉
+      setConnectionState('reconnecting')
       reconnectTimer = window.setTimeout(() => {
         reconnectTimer = null
         connectEvents()

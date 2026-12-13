@@ -40,6 +40,8 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
   const setSidebarMode = useAppStore((state) => state.setSidebarMode)
   const setSidebarWidth = useAppStore((state) => state.setSidebarWidth)
   const toggleSidebar = useAppStore((state) => state.toggleSidebar)
+  /** 收起后整栏要退出焦点顺序，见下方 aside 上的 inert */
+  const sidebarHidden = useAppStore((state) => state.sidebarCollapsed)
   /** 项目行上的运行中脉冲：这个项目里只要有一条通道在跑就亮 */
   const status = useAppStore(
     useShallow((state) => {
@@ -536,7 +538,17 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
   )
 
   return (
-    <aside className={`sidebar ${resizing ? 'is-resizing' : ''}`} ref={sidebarRef}>
+    <aside
+      className={`sidebar ${resizing ? 'is-resizing' : ''}`}
+      ref={sidebarRef}
+      /*
+       * 收起的侧栏只是移出视口（transform + visibility），DOM 里仍在，
+       * 于是 Tab 会一路走进看不见的会话按钮，读屏也会念出来。
+       * inert 一次性把整棵子树移出焦点顺序与无障碍树。
+       */
+      inert={sidebarHidden}
+      aria-hidden={sidebarHidden ? true : undefined}
+    >
       <div
         className="sidebar-resizer"
         role="separator"

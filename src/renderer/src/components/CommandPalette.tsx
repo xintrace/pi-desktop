@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { currentWorkspaceSlice, isMobileWeb, useAppStore, workspaceName } from '../store/app-store'
 import { fuzzyMatch, normalizeQuery } from '../lib/fuzzy-match'
+import { shortcutLabel } from '../lib/shortcut-labels'
 import { Icon } from './Icon'
 
 interface Command {
@@ -123,7 +124,7 @@ export function CommandPalette({
         hint: '在当前或默认工作区开始新会话',
         icon: 'plus',
         group: '操作',
-        shortcut: '⌘N',
+        shortcut: shortcutLabel('N'),
         run: () => void state.openNewSession()
       },
       {
@@ -140,7 +141,7 @@ export function CommandPalette({
         hint: '显示主对话视图',
         icon: 'message',
         group: '视图',
-        shortcut: '⌘⇧1',
+        shortcut: shortcutLabel('1', { shift: true }),
         run: () => state.setMainView('chat')
       },
       {
@@ -149,7 +150,7 @@ export function CommandPalette({
         hint: '查看本会话执行轨迹',
         icon: 'thought',
         group: '视图',
-        shortcut: '⌘⇧2',
+        shortcut: shortcutLabel('2', { shift: true }),
         run: () => state.setMainView('trace')
       },
       {
@@ -206,7 +207,7 @@ export function CommandPalette({
         hint: '在已启用的模型之间循环',
         icon: 'cpu',
         group: '模型',
-        shortcut: '⌘⇧M',
+        shortcut: shortcutLabel('M', { shift: true }),
         run: () => state.cycleModel(1)
       },
       {
@@ -215,7 +216,7 @@ export function CommandPalette({
         hint: '查看计划与待办进度',
         icon: 'list',
         group: '视图',
-        shortcut: '⌘⇧5',
+        shortcut: shortcutLabel('5', { shift: true }),
         run: () => state.setMainView('tasks')
       },
       {
@@ -224,7 +225,7 @@ export function CommandPalette({
         hint: '管理应用打开时自动执行的任务',
         icon: 'clock',
         group: '视图',
-        shortcut: '⌘⇧6',
+        shortcut: shortcutLabel('6', { shift: true }),
         run: () => state.setMainView('scheduled')
       },
       {
@@ -233,7 +234,7 @@ export function CommandPalette({
         hint: '查看本会话改动文件',
         icon: 'layers',
         group: '视图',
-        shortcut: '⌘⇧4',
+        shortcut: shortcutLabel('4', { shift: true }),
         run: () => state.setMainView('artifacts')
       },
       {
@@ -242,7 +243,7 @@ export function CommandPalette({
         hint: '查看子代理运行状态',
         icon: 'users',
         group: '视图',
-        shortcut: '⌘⇧3',
+        shortcut: shortcutLabel('3', { shift: true }),
         run: () => state.setMainView('subagents')
       },
       {
@@ -275,7 +276,7 @@ export function CommandPalette({
         hint: '在当前工作区打开终端面板',
         icon: 'terminal',
         group: '视图',
-        shortcut: '⌘`',
+        shortcut: shortcutLabel('`'),
         run: () => state.toggleTerminal()
       },
       {
@@ -284,7 +285,7 @@ export function CommandPalette({
         hint: '在右侧打开网页，对话与插件请求的页面默认走这里',
         icon: 'globe',
         group: '视图',
-        shortcut: '⌘⇧B',
+        shortcut: shortcutLabel('B', { shift: true }),
         run: () => state.openBrowser()
       },
       {
@@ -514,6 +515,19 @@ export function CommandPalette({
   useEffect(() => {
     setSelected(0)
   }, [query, scope])
+
+  /**
+   * 命令面板的「文件」分组取的是 store.files，而这份数据只有输入框的
+   * @ 补全或右侧文件面板打开时才被 list-files 填充。于是没开文件面板的
+   * 用户按 ⌘K 搜文件名，得到的是空列表。这里在面板打开时主动拉一次，
+   * 之后每次查询变化都重新拉（agent-host 侧有 10s 缓存，不会真的扫盘）。
+   */
+  useEffect(() => {
+    if (!open) return
+    const state = useAppStore.getState()
+    if (!state.active) return
+    if (scope === 'all' || scope === 'files') state.listFiles(rawNeedle)
+  }, [open, scope, rawNeedle])
 
   if (!open) return null
 

@@ -803,4 +803,18 @@ html[data-runtime='web'] .browser-surface {
   html[data-runtime='web'] .composer-wrap {
     padding: 0 12px 10px;
   }
+
+  /*
+   * iOS Safari 只在输入框字号小于 16px 时自动放大整页，而且不会自动缩回，
+   * 之后每次点输入框都会把画布顶歪。页面字号可调，这里取两者较大值：
+   * 用户调大字号时继续跟随设置，不调大时兜底到 16px。
+   */
+  html[data-runtime='web'] .composer textarea,
+  html[data-runtime='web'] .suggest-search,
+  html[data-runtime='web'] .command-search input,
+  html[data-runtime='web'] .message-search-head input,
+  html[data-runtime='web'] .settings-input,
+  html[data-runtime='web'] .settings-textarea {
+    font-size: max(16px, var(--ui-size));
+  }
 }

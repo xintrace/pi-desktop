@@ -25,6 +25,7 @@ import { WorkspacePicker } from './components/WorkspacePicker'
 import { ExtensionPrompt } from './components/ExtensionPrompt'
 import { AuthFlowDialog, ShareResultDialog } from './components/AuthFlowDialog'
 import { ProjectTrustBanner } from './components/ProjectTrustBanner'
+import { ConnectionBanner } from './components/ConnectionBanner'
 import { collectArtifacts } from './lib/artifacts'
 import {
   MAIN_VIEWS,
@@ -442,6 +443,7 @@ export default function App(): ReactElement {
         ) : null}
         <main className="main">
           <Header />
+          <ConnectionBanner />
           <ProjectTrustBanner />
           <div className="main-body">
             <div className="chat-main">

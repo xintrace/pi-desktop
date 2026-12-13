@@ -8,6 +8,8 @@
  * 快捷键沿用已有的 ⌘⇧1–4，只往后补 5、6，不重排，
  * 避免把用惯 ⌘⇧3 打开子代理的人送错页面。
  */
+import { viewShortcutLabelFor } from './shortcut-labels'
+
 export type MainView = 'chat' | 'trace' | 'tree' | 'tasks' | 'subagents' | 'artifacts' | 'scheduled'
 
 export type MainViewGroup = 'conversation' | 'run' | 'output'
@@ -58,9 +60,9 @@ export function groupViews(views: MainViewEntry[]): MainViewSection[] {
   return sections
 }
 
-/** 菜单右侧的快捷键提示，例如 ⌘⇧1 */
+/** 菜单右侧的快捷键提示，例如 ⌘⇧1；非 Apple 平台会显示成 Ctrl+Shift+1 */
 export function viewShortcutLabel(view: MainViewEntry): string | null {
-  return view.shortcutDigit ? `⌘⇧${view.shortcutDigit}` : null
+  return viewShortcutLabelFor(view.shortcutDigit)
 }
 
 /** ⌘⇧n 的数字键到视图：键盘处理和菜单提示共用同一张表 */
