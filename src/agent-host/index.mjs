@@ -22,6 +22,7 @@ import { diffScans, isBinaryArtifact, scanWorkspace } from './artifact-scan.mjs'
 import { apiKeyProviderIds, credentialSourceFor } from './credential-source.mjs'
 import { discoverModels } from './model-discovery.mjs'
 import { openEventLedger } from './event-ledger.mjs'
+import { getProjectTrustDecision, setProjectTrustDecision } from './project-trust.mjs'
 import {
   createContextCheckpoint,
   normalizeContextCheckpoint
@@ -2290,7 +2291,12 @@ function readMcpServers(agentDir) {
   let projectTrusted = false
   if (cwd) {
     try {
-      projectTrusted = sdk?.ProjectTrustStore ? new sdk.ProjectTrustStore(agentDir).get(cwd) === true : false
+      projectTrusted =
+        getProjectTrustDecision({
+          ProjectTrustStore: sdk?.ProjectTrustStore,
+          agentDir,
+          cwd
+        }) === true
     } catch {
       projectTrusted = false
     }
@@ -4266,8 +4272,12 @@ async function startPiSession({
 
   const agentDir = getAgentDir()
   hardenPrivateConfigs(agentDir)
-  const trustStore = new ProjectTrustStore(agentDir)
-  const projectTrusted = trustStore.get(cwd) === true
+  const projectTrusted =
+    getProjectTrustDecision({
+      ProjectTrustStore,
+      agentDir,
+      cwd
+    }) === true
   let hasProjectResources = false
   try {
     hasProjectResources = hasTrustRequiringProjectResources(cwd)
@@ -4642,7 +4652,13 @@ async function mcpEntryFor(name) {
   const { loadMcpConfig } = await importSdkModule('extensions/mcp/config.js')
   let projectTrusted = false
   try {
-    projectTrusted = cwd ? new ProjectTrustStore(agentDir).get(cwd) === true : false
+    projectTrusted = cwd
+      ? getProjectTrustDecision({
+          ProjectTrustStore,
+          agentDir,
+          cwd
+        }) === true
+      : false
   } catch {
     projectTrusted = false
   }
@@ -5129,7 +5145,23 @@ async function handlePi(command) {
       }
       const { ProjectTrustStore, getAgentDir } = await ensureSdk()
       const agentDir = getAgentDir()
-      new ProjectTrustStore(agentDir).set(cwd, !!command.trusted)
+      const { persisted } = setProjectTrustDecision({
+        ProjectTrustStore,
+        agentDir,
+        cwd,
+        trusted: !!command.trusted
+      })
+      // 沙箱或只读目录下写不进 trust.json，选择只在本次进程内生效，要明确告知。
+      if (!persisted) {
+        send({
+          type: 'notice',
+          level: 'warn',
+          text: t(
+            '无法写入 trust.json（目录不可写），本次信任仅在当前进程内生效',
+            'Could not write trust.json (the directory is not writable); this trust decision only applies to the current process'
+          )
+        })
+      }
       const file = session?.sessionFile
       if (file) {
         await startPiSession({ file, newCwd: cwd })
