@@ -2709,11 +2709,57 @@ body.is-sidebar-resizing {
 
 .notice {
   display: flex;
-  align-items: center;
+  /* 回执常常是「一行结论 + 一坨路径」，对齐到首行而不是整块居中 */
+  align-items: flex-start;
   gap: 6px;
   margin: 8px 0 12px 38px;
   font-size: var(--ui-size);
   color: var(--label-3);
+  /* 子代理回执里全是长路径、UUID、JSON 片段，不能折行就会把对话列横向撑破 */
+  min-width: 0;
+  max-width: 100%;
+}
+.notice > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.notice-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.notice-title {
+  font-weight: var(--font-medium);
+  color: var(--label-2);
+  overflow-wrap: anywhere;
+}
+/* 正文按原文换行展示；超长内容默认收窄，点开再看 */
+.notice-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.55;
+}
+.notice.is-folded .notice-body {
+  /* 三行左右：够看出这是哪类回执，又不会把对话挤走 */
+  max-height: 4.65em;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 62%, transparent);
+}
+.notice-toggle {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--ui-size);
+  cursor: pointer;
+}
+.notice-toggle:hover {
+  text-decoration: underline;
 }
 .notice.is-warn {
   color: var(--warn-text);
@@ -3647,6 +3693,10 @@ body.is-sidebar-resizing {
   background: var(--accent-soft);
   color: var(--accent);
 }
+.tag.is-muted {
+  background: transparent;
+  color: var(--label-4);
+}
 
 .dot-sep {
   display: inline-block;
@@ -4495,8 +4545,10 @@ body.is-sidebar-resizing {
 .session-sublist {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 2px 0 4px 22px;
+  /* 行间留 4px：1px 时相邻会话几乎连成一片，扫读时分不清行边界 */
+  gap: 4px;
+  /* 上下各留一点，让第一条/最后一条会话与项目行、下一个分组拉开距离 */
+  padding: 4px 0 6px 22px;
 }
 
 .session-subitem {
@@ -4715,7 +4767,9 @@ body.is-sidebar-resizing {
 .flat-sessions {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  /* 与按项目分组的会话子列表用同一套行间距 */
+  gap: 4px;
+  padding: 2px 0 4px;
 }
 .flat-session {
   display: flex;
@@ -7557,7 +7611,10 @@ body.is-sidebar-resizing {
   min-width: 0;
 }
 .target-item {
-  max-width: 220px;
+  /* 上限跟着外层的收缩结果走：窄窗口里按钮会一起变窄，
+     否则固定宽度会溢出外层盒子，和右侧 worktree 勾选叠在一起 */
+  max-width: min(220px, 100%);
+  min-width: 0;
   min-height: 24px;
   display: inline-flex;
   align-items: center;
@@ -7577,6 +7634,10 @@ body.is-sidebar-resizing {
   background: var(--hover);
   color: var(--label-1);
 }
+/* 分支入口常被长分支名挤到省略号，给它比项目入口更宽的显示空间 */
+.target-item.is-branch {
+  max-width: min(320px, 100%);
+}
 .target-item svg {
   flex: none;
   color: var(--label-3);
@@ -7588,6 +7649,7 @@ body.is-sidebar-resizing {
   white-space: nowrap;
 }
 .target-worktree {
+  flex: none;
   min-height: 24px;
   margin-left: auto;
   display: inline-flex;
@@ -7640,8 +7702,18 @@ body.is-sidebar-resizing {
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-pop);
 }
+/* 分支名普遍很长（feature/、codex/ 前缀 + 描述），分支下拉比项目下拉宽一档，
+   并允许更高的滚动区，避免一眼只能看到七八条、名字还被省略号截断 */
 .target-menu.is-branch {
-  width: 200px;
+  width: max-content;
+  min-width: 260px;
+  max-width: min(440px, calc(100vw - 32px));
+  max-height: min(58vh, 460px);
+}
+.target-menu.is-branch .target-option {
+  min-height: 32px;
+  gap: 8px;
+  padding: 0 9px;
 }
 .target-option {
   width: 100%;
@@ -11366,6 +11438,17 @@ html[data-runtime='web'] .web-unsupported {
   border-bottom: 0.5px solid var(--border-1);
 }
 
+.session-tree-heading {
+  min-width: 0;
+}
+
+.session-tree-head-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .session-tree-view .panel-title {
   color: var(--label-1);
   font-size: calc(var(--ui-size) + 2px);
@@ -11384,36 +11467,146 @@ html[data-runtime='web'] .web-unsupported {
   font-size: calc(var(--ui-size) - 1px);
 }
 
+/* 过滤 + 搜索：常驻在标题下，不藏进菜单，切视图就能用 */
+.session-tree-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px;
+  border-bottom: 0.5px solid var(--border-1);
+}
+
+.session-tree-filters button {
+  min-height: 24px;
+  font-size: calc(var(--ui-size) - 1px);
+}
+
+.session-tree-search {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0.5px solid var(--border-2);
+  border-radius: 7px;
+  background: var(--bg-2);
+  color: var(--label-4);
+}
+
+.session-tree-search:focus-within {
+  border-color: var(--border-4);
+  color: var(--label-2);
+}
+
+.session-tree-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--label-1);
+  font: inherit;
+  font-size: calc(var(--ui-size) - 1px);
+}
+
+.session-tree-search input::placeholder {
+  color: var(--label-4);
+}
+
+.session-tree-search button {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--label-4);
+  cursor: pointer;
+}
+
+.session-tree-search button:hover {
+  background: var(--hover);
+  color: var(--label-1);
+}
+
 .session-tree-list {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 4px 18px 28px;
+  padding: 6px 12px 24px;
+  outline: none;
 }
 
+/* 树线用等宽字符画，行内容靠 flex 排 */
 .session-tree-row {
   display: flex;
   align-items: center;
-  gap: 7px;
-  min-height: 30px;
-  padding-right: 10px;
-  border-bottom: 0.5px solid var(--border-1);
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 8px 2px 6px;
+  border-radius: 6px;
   color: var(--label-3);
   font-size: calc(var(--ui-size) - 1px);
+  cursor: default;
 }
 
-.session-tree-row.is-active {
+.session-tree-row:hover {
+  background: var(--hover);
+}
+
+.session-tree-row.is-selected {
+  background: color-mix(in srgb, var(--label-1) 8%, transparent);
+}
+
+.session-tree-row.is-active .session-tree-text {
   color: var(--label-1);
 }
 
 .session-tree-row.is-current {
-  background: color-mix(in srgb, var(--label-1) 6%, transparent);
+  background: color-mix(in srgb, var(--accent, var(--label-1)) 10%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--accent, var(--label-1)) 28%, transparent);
 }
 
-.session-tree-branch {
-  width: 10px;
+/* 搜索时只作为上下文的祖先行：压暗，仍然可点 */
+.session-tree-row.is-context {
+  opacity: 0.55;
+}
+
+.session-tree-prefix {
+  flex: 0 0 auto;
   color: var(--label-4);
   font-family: var(--font-mono);
+  font-size: calc(var(--ui-size) - 2px);
+  white-space: pre;
+  letter-spacing: -0.5px;
+}
+
+.session-tree-fold {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--label-4);
+  cursor: pointer;
+}
+
+.session-tree-fold:hover {
+  background: var(--active);
+  color: var(--label-1);
+}
+
+.session-tree-fold.is-empty {
+  cursor: default;
 }
 
 .session-tree-kind {
@@ -11427,11 +11620,48 @@ html[data-runtime='web'] .web-unsupported {
 
 .session-tree-kind.kind-user {
   color: var(--label-1);
+  border-color: var(--border-3);
 }
 
 .session-tree-kind.kind-branch_summary,
 .session-tree-kind.kind-compaction {
   color: var(--accent, var(--label-2));
+  border-color: color-mix(in srgb, var(--accent, var(--label-2)) 32%, transparent);
+}
+
+.session-tree-row.tone-tool .session-tree-kind {
+  color: var(--label-4);
+}
+
+/* 工具名直接当标签用：等宽、淡背景，和「你 / 助手」这类角色标签区分开 */
+.session-tree-tool {
+  background: var(--bg-2);
+  color: var(--label-2);
+  font-family: var(--font-mono);
+}
+
+.session-tree-label {
+  flex: 0 0 auto;
+  color: var(--accent, var(--label-2));
+  font-size: calc(var(--ui-size) - 3px);
+}
+
+.session-tree-label::before {
+  content: '[';
+}
+
+.session-tree-label::after {
+  content: ']';
+}
+
+.session-tree-count {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--bg-2);
+  color: var(--label-4);
+  font-size: calc(var(--ui-size) - 3px);
+  font-variant-numeric: tabular-nums;
 }
 
 .session-tree-text {
@@ -11440,12 +11670,31 @@ html[data-runtime='web'] .web-unsupported {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--label-2);
+}
+
+.session-tree-text mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent, var(--label-1)) 22%, transparent);
+  color: var(--label-1);
 }
 
 .session-tree-current {
   flex: 0 0 auto;
-  color: var(--label-3);
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, var(--label-1)) 14%, transparent);
+  color: var(--label-1);
   font-size: calc(var(--ui-size) - 3px);
+}
+
+.session-tree-time {
+  flex: 0 0 auto;
+  color: var(--label-4);
+  font-family: var(--font-mono);
+  font-size: calc(var(--ui-size) - 4px);
+  font-variant-numeric: tabular-nums;
 }
 
 .session-tree-actions {

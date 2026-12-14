@@ -111,6 +111,8 @@ export function ArtifactsPanel(): ReactElement {
               <span className={`tag ${file.status === 'added' ? 'is-accent' : ''}`}>
                 {file.status === 'added' ? '新增' : '修改'}
               </span>
+              {/* 被 .gitignore 排除的产物照样列出来，只是标明它不进仓库 */}
+              {file.ignored ? <span className="tag is-muted">已忽略</span> : null}
               {/* 二进制产物没有行号概念，显示大小比显示「+字节数」有意义 */}
               {file.binary ? (
                 <span className="artifact-size">{formatBytes(file.additions)}</span>

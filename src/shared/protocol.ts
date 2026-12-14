@@ -71,6 +71,7 @@ export interface SessionTreeEntryInfo {
   id: string
   parentId: string | null
   kind:
+    | 'system'
     | 'user'
     | 'assistant'
     | 'tool'
@@ -92,6 +93,12 @@ export interface SessionTreeEntryInfo {
   active: boolean
   /** 是否是当前 leaf */
   current: boolean
+  /** 工具结果行的工具名；提问读参数时用来区分 bash / edit / read */
+  toolName?: string
+  /** 助手消息里的工具调用名；没有正文时用来显示「这一步调用了什么」 */
+  tools?: string[]
+  /** 工具失败或这一轮出错、被中断 */
+  isError?: boolean
   children: SessionTreeEntryInfo[]
 }
 
@@ -516,6 +523,8 @@ export interface ToolDiff {
   deletions: number
   status?: 'added' | 'modified'
   truncated?: boolean
+  /** 命中了 .gitignore：界面上不作为「变更文件」统计与展示 */
+  ignored?: boolean
 }
 
 /** Review 面板里的一个变更文件 */
@@ -564,6 +573,8 @@ export interface TurnFile {
   deletions: number
   status: 'added' | 'modified'
   patch: string
+  /** 命中 .gitignore：仍算产物（会展示在产物面板），但不计入「变更文件」 */
+  ignored?: boolean
 }
 
 export type PlanStepStatus = 'pending' | 'in_progress' | 'completed'
@@ -824,6 +835,11 @@ export type HostCommand =
       modeName?: string
     }
   | { type: 'list-sessions' }
+  /**
+   * 认领一条已经在跑的通道：不重建会话，只让它把当前会话快照再发一遍。
+   * 刷新页面后用它把新页面的状态接回那条正在生成的通道。
+   */
+  | { type: 'attach-session' }
   | { type: 'list-models' }
   | {
       type: 'prompt'
@@ -1131,6 +1147,23 @@ export interface HostEnvelope {
   event: HostEvent
 }
 
+/**
+ * 一条存活的通道：一个 host 进程正装着某个会话。
+ *
+ * 刷新页面后渲染层的内存状态全丢了，但宿主侧的 host 进程还在跑。
+ * 页面凭这份清单把「我以为的会话」重新对回「服务器上真在跑的那条通道」，
+ * 否则同一个会话文件会被两个 host 各开一份：旧的那份继续跑，
+ * 新的那份没有流式，界面就显示成「回复停住、会话空闲」。
+ */
+export interface RunningChannel {
+  channel: string
+  workspace: string
+  /** 这条通道当前装着的会话文件；还没落盘的草稿为 null */
+  sessionFile: string | null
+  /** 这一轮是否正在跑 */
+  streaming: boolean
+}
+
 /** preload 暴露给 renderer 的 API */
 export interface PiBridge {
   /** 当前渲染宿主：Electron 桌面窗口或手机浏览器 */
@@ -1147,6 +1180,11 @@ export interface PiBridge {
   closeWorkspace(workspace: string): Promise<void>
   /** 关掉一条会话通道（一个会话的 host 进程），不影响同项目其他会话 */
   closeChannel(channel: string): Promise<void>
+  /**
+   * 宿主上仍存活的通道清单。
+   * 刷新页面后渲染层靠它认回原来那条通道，不必为同一个会话再开一个 host。
+   */
+  listChannels(): Promise<RunningChannel[]>
   openPath(path: string): Promise<string | null>
   showInFolder(path: string): Promise<string | null>
   /** 选一个本地目录：只返回路径，不会注册成工作区 */

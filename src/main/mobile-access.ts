@@ -630,6 +630,12 @@ export class MobileAccessServer {
       return
     }
 
+    // 刷新页面后渲染层靠它认回仍在跑的通道，不用为同一个会话再开一个 host
+    if (path === '/api/channels' && method === 'GET') {
+      sendJson(res, 200, { channels: this.options.manager.listChannels() })
+      return
+    }
+
     if (path === '/api/workspace/close' && method === 'POST') {
       const input = await readJson<{ workspace?: unknown }>(req)
       if (typeof input.workspace !== 'string') {

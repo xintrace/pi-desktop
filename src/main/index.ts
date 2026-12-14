@@ -27,7 +27,8 @@ import type {
   MobileAccessInfo,
   NotifyInput,
   NotifyTarget,
-  RefFileData
+  RefFileData,
+  RunningChannel
 } from '../shared/protocol'
 import { getSettings, initSettings, rememberWorkspace, updateSettings } from './settings'
 import { acceptsCommands, resolveChannel, type RoutingContext } from './command-routing'
@@ -728,6 +729,9 @@ function registerIpc(): void {
     if (typeof channel !== 'string' || !channel) return
     manager?.disposeChannel(channel)
   })
+
+  /** 刷新后认回仍在跑的通道：只读，不改动任何 host */
+  ipcMain.handle('pi:list-channels', (): RunningChannel[] => manager?.listChannels() ?? [])
 
   ipcMain.handle('pi:pick-workspace', async (): Promise<string | null> => {
     const en = getSettings().locale === 'en'

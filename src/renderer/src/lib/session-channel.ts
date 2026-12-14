@@ -88,6 +88,56 @@ export function channelsOf(slices: Record<string, ChannelSliceLike>, workspace: 
     .map(([channel]) => channel)
 }
 
+/** 宿主上报的一条存活通道（页面刷新后用来认回原来的 host） */
+export interface LiveChannel {
+  channel: string
+  workspace: string
+  sessionFile: string | null
+  streaming: boolean
+}
+
+export interface AdoptionPlan {
+  /** 页面应该接哪条通道；alive 为 false 时是主通道 */
+  channel: string
+  /** true 表示这条通道在宿主上已经跑着，只需发 attach-session 认领 */
+  alive: boolean
+}
+
+/**
+ * 刷新页面后决定「用哪条通道接回原来的会话」。
+ *
+ * 页面刚加载时内存里只有一条主通道（键 = 工作区），而宿主上的 host 进程
+ * 并没有跟着刷新死掉。如果直接按 lastSessionFile 在主通道上重新 open-session，
+ * 同一个会话文件就会被两个 host 各开一份：旧的那份还在生成，新的那份不流式，
+ * 用户看到的就是「刷新一下，回复停住了」。
+ *
+ * 选择顺序：
+ * 1. 宿主上正装着上次那个会话的通道（最贴近用户预期，正在跑也照样接）；
+ * 2. 否则正在跑一条还没有落盘文件的草稿会话，且这样的通道只有一条（用户看的就是它，
+ *    接错就等于「回复停了」）。不接「跑着别的已落盘会话」的通道：那多半是另一个
+ *    标签页或手机端在用，把本条页面切过去等于劫持别人的视图；
+ * 3. 都没有就空出主通道，由调用方正常 open-session——宁可多开一个 host，
+ *    也不要让本条页面显示成别人的会话。
+ *
+ * 只接管一条、也不关闭别的通道：同一个项目可能还有另一个标签页或手机端
+ * 正用着它们，刷新不该把别人的 host 一起收走。
+ */
+export function planChannelAdoption(
+  workspace: string,
+  lastSessionFile: string | null,
+  live: LiveChannel[]
+): AdoptionPlan {
+  const primary = workspace
+  const owned = live.filter((item) => item.workspace === workspace && item.channel)
+  const byFile = lastSessionFile
+    ? owned.find((item) => item.sessionFile === lastSessionFile)
+    : undefined
+  const runningDrafts = owned.filter((item) => item.streaming && !item.sessionFile)
+  const chosen = byFile ?? (runningDrafts.length === 1 ? runningDrafts[0] : undefined)
+  if (!chosen) return { channel: primary, alive: false }
+  return { channel: chosen.channel, alive: true }
+}
+
 /**
  * 当前显示哪条通道：优先用户最近点开的那条，否则回退到第一条。
  * 一条都没有时返回 null（调用方据此新建）。

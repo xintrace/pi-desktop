@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type ReactElement } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { useAppStore } from '../store/app-store'
 import type {
   AssistantItem,
@@ -14,6 +14,7 @@ import { DiffView } from './DiffView'
 import { ToolCard } from './ToolCard'
 import { formatDuration } from '../lib/duration'
 import { dateLocale, formatTokens } from '../lib/format'
+import { splitNotice } from '../lib/notice'
 
 function UserMessage({ item }: { item: UserItem }): ReactElement {
   const editUserMessage = useAppStore((state) => state.editUserMessage)
@@ -200,6 +201,10 @@ function TurnFiles({ item }: { item: TurnItem }): ReactElement | null {
 
   if (!item.files || item.files.length === 0) return null
 
+  // 被 .gitignore 排除的产物在「产物」面板里，这里只算仓库里的改动
+  const files = item.files.filter((file) => !file.ignored)
+  if (files.length === 0) return null
+
   const relative = (path: string): string => {
     if (workspace && path.startsWith(workspace)) return path.slice(workspace.length).replace(/^[/\\]/, '')
     const parts = path.split(/[/\\]/)
@@ -214,9 +219,9 @@ function TurnFiles({ item }: { item: TurnItem }): ReactElement | null {
   return (
     <div className="turn-files">
       <div className="turn-files-head">
-        <span>{`变更文件 · ${item.files.length}`}</span>
+        <span>{`变更文件 · ${files.length}`}</span>
       </div>
-      {item.files.map((file) => (
+      {files.map((file) => (
         <div className="turn-file" key={file.path}>
           <div
             className="turn-file-row"
@@ -355,10 +360,22 @@ function TurnSummary({ item }: { item: TurnItem }): ReactElement {
 
 function Notice({ item }: { item: NoticeItem }): ReactElement {
   const icon = item.level === 'error' ? 'alert' : item.level === 'warn' ? 'alert' : 'sparkle'
+  // 子代理回执动辄几十行：首行当标题，其余默认折叠，别让一条通知占满整屏
+  const parts = useMemo(() => splitNotice(item.text), [item.text])
+  const [open, setOpen] = useState(false)
+  const folded = parts.foldable && !open
   return (
-    <div className={`notice is-${item.level}`}>
+    <div className={`notice is-${item.level}${folded ? ' is-folded' : ''}`}>
       <Icon name={icon} size={13} />
-      <span>{item.text}</span>
+      <div className="notice-main">
+        {parts.title ? <span className="notice-title">{parts.title}</span> : null}
+        {parts.body ? <span className="notice-body">{parts.body}</span> : null}
+        {parts.foldable ? (
+          <button className="notice-toggle" type="button" onClick={() => setOpen((value) => !value)}>
+            {open ? '收起' : '展开全文'}
+          </button>
+        ) : null}
+      </div>
     </div>
   )
 }

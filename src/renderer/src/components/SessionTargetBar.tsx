@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import type { GitRepoInfo } from '../../../shared/protocol'
 import { SCRATCH_WORKSPACE } from '../../../shared/protocol'
 import { resolveWorkspace, useAppStore, useWorkspace, workspaceName } from '../store/app-store'
@@ -26,6 +26,8 @@ export function SessionTargetBar(): ReactElement | null {
   const [addingBranch, setAddingBranch] = useState(false)
   const [branchDraft, setBranchDraft] = useState('')
   const rootRef = useRef<HTMLDivElement | null>(null)
+  /** 分支下拉比项目下拉宽，靠自己的位置修正贴住窗口两侧，避免窄窗口里顶出去 */
+  const branchMenuRef = useRef<HTMLDivElement | null>(null)
   /** 记录上一次读取 git 信息的项目，用于判断是否换了仓库 */
   const lastProject = useRef<string | null>(null)
 
@@ -84,6 +86,23 @@ export function SessionTargetBar(): ReactElement | null {
       document.removeEventListener('keydown', onKey)
     }
   }, [open])
+
+  // 分支下拉更宽，默认右对齐触发的按钮会顶出窗口：量出实际位置后整体挪回可视区
+  useLayoutEffect(() => {
+    const menu = branchMenuRef.current
+    if (open !== 'branch' || !menu) return
+    const place = (): void => {
+      menu.style.left = '0px'
+      const rect = menu.getBoundingClientRect()
+      const overRight = rect.right - (window.innerWidth - 8)
+      const overLeft = 8 - rect.left
+      const shift = overRight > 0 ? -overRight : overLeft > 0 ? overLeft : 0
+      menu.style.left = `${shift}px`
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [open, git?.branches.length, addingBranch])
 
   if (!project || conversationStarted) return null
 
@@ -182,7 +201,7 @@ export function SessionTargetBar(): ReactElement | null {
           <>
             <div className="target-item-wrap">
               <button
-                className={`target-item ${open === 'branch' ? 'is-open' : ''}`}
+                className={`target-item is-branch ${open === 'branch' ? 'is-open' : ''}`}
                 type="button"
                 title={branch ? `分支 ${branch}${gitStatus.length ? ` · ${gitStatus.join(' · ')}` : ''}` : '选择分支'}
                 onClick={() => setOpen(open === 'branch' ? null : 'branch')}
@@ -191,7 +210,7 @@ export function SessionTargetBar(): ReactElement | null {
                 <span className="target-item-text">{branch || '分支'}</span>
               </button>
               {open === 'branch' ? (
-                <div className="target-menu is-branch">
+                <div className="target-menu is-branch" ref={branchMenuRef}>
                   {(git?.branches ?? []).map((name) => (
                     <button
                       key={name}

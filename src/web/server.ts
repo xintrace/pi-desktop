@@ -898,6 +898,12 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
       return
     }
 
+    // 刷新页面后渲染层靠它认回仍在跑的通道，不用为同一个会话再开一个 host
+    if (path === '/api/channels' && method === 'GET') {
+      sendJson(res, 200, { channels: manager.listChannels() })
+      return
+    }
+
     if (path === '/api/workspace/close' && method === 'POST') {
       const input = await readJson<{ workspace?: unknown }>(req)
       if (typeof input.workspace !== 'string') {

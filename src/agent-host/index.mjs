@@ -22,8 +22,10 @@ import { diffScans, isBinaryArtifact, scanWorkspace } from './artifact-scan.mjs'
 import { apiKeyProviderIds, credentialSourceFor } from './credential-source.mjs'
 import { discoverModels } from './model-discovery.mjs'
 import { openEventLedger } from './event-ledger.mjs'
+import { ignoredPaths, markIgnored } from './git-ignore.mjs'
 import { getProjectTrustDecision, setProjectTrustDecision } from './project-trust.mjs'
 import { augmentProcessPath } from './tool-path.mjs'
+import { cleanCustomNotice } from './notice-text.mjs'
 import {
   findRunningSubagents,
   formatHandoffNotice,
@@ -220,6 +222,46 @@ function policyProtectedPaths() {
   return [...new Set(paths)]
 }
 
+/**
+ * 给这一轮的文件标出「被 `.gitignore` 排除」的那些。
+ *
+ * 它们仍然是这一轮的产物——脚本生成的 Excel、构建出来的 zip 都落在这里，
+ * 产物面板该看得到。只是「变更文件」指的是仓库里的改动，`out/`、日志这类
+ * 本来就不打算提交的东西不该混进去，所以打个标记由界面分层展示。
+ * 规则交给 git 判定，`git add -f` 强加过的文件不受影响。判定失败时原样返回。
+ */
+async function markIgnoredFiles(files) {
+  if (files.length === 0) return files
+  try {
+    return await markIgnored(cwd, files)
+  } catch (error) {
+    log('gitignore mark failed', String(error))
+    return files
+  }
+}
+
+/**
+ * 单文件忽略判定，带本轮缓存。
+ * 同一轮里反复改同一个文件很常见，每次都 fork 一个 git 不划算；
+ * 缓存只活到本轮结束，运行中改了 .gitignore 也能在下一轮生效。
+ */
+let runIgnoreCache = null
+
+async function isIgnoredPath(path) {
+  if (!path) return false
+  if (!runIgnoreCache) runIgnoreCache = new Map()
+  const cached = runIgnoreCache.get(path)
+  if (cached !== undefined) return cached
+  let ignored = false
+  try {
+    ignored = (await ignoredPaths(cwd, [path])).has(path)
+  } catch (error) {
+    log('gitignore probe failed', String(error))
+  }
+  runIgnoreCache.set(path, ignored)
+  return ignored
+}
+
 let privateConfigsHardened = false
 
 /** 老版本用 writeFileSync 写配置，备份也会带 API Key；启动时统一收紧到 0600 */
@@ -386,6 +428,14 @@ let selectedModel = null
 let preferredDefaultModel = null
 let mode = MOCK ? 'mock' : 'pi'
 const pendingApprovals = new Map()
+/**
+ * 未决审批的请求内容：requestId -> 要发给页面的载荷。
+ *
+ * pendingApprovals 只存了「怎么结束」，而页面刷新后必须把没答的审批重新
+ * 显示出来，否则那一轮就永远停在那里：用户看到一条回复卡在半截，
+ * 界面也不给任何可点的按钮。
+ */
+const pendingApprovalPayloads = new Map()
 /** ctx.ui.* 发起的交互请求：id -> { resolve, timer, signal, onAbort } */
 const pendingUiRequests = new Map()
 /** /login、/logout 与 MCP 登录流程的提示：id -> { resolve } */
@@ -581,26 +631,6 @@ function copySessionTurnFiles(source, target) {
   }
 }
 
-/**
- * 子代理完成通知里混着给模型看的内部指令（保留目录、会话文件、Parent action），
- * 原样展示给用户就是一堆路径噪音。这里只留下真正汇报的内容。
- */
-function cleanCustomNotice(text) {
-  if (!text) return ''
-  const lines = String(text).split('\n')
-  const kept = []
-  for (const line of lines) {
-    if (/^\s*(Retention-managed async directory|Session file|Parent action):/i.test(line)) break
-    kept.push(line)
-  }
-  const body = kept.join('\n').trim()
-  // 去掉重复的「Background task completed: **agent** agent:」前缀
-  return body.replace(
-    /^Background task completed:\s*\*\*[^*]+\*\*\s*/i,
-    t('子代理完成：', 'Subagent finished: ')
-  )
-}
-
 /** 轨迹里展示用的文本：去掉 markdown 记号，压成一行 */
 function plainTextForTrace(text, limit = 160) {
   return String(text ?? '')
@@ -654,6 +684,32 @@ function persistSessionTurnFiles(sessionFile, turnIndex, files) {
   }
 }
 
+/**
+ * 老版本落盘的轮次列表里没有忽略标记（那时候还没这个概念）。
+ * 打开会话时按当前规则补一遍，老会话的「变更文件」与产物分层也对得上。
+ */
+async function refreshPersistedTurnFiles(sessionFile) {
+  const turns = readSessionTurnFiles(sessionFile)
+  const indexes = Object.keys(turns)
+  if (indexes.length === 0) return
+  let changed = false
+  for (const index of indexes) {
+    const list = turns[index]
+    if (!Array.isArray(list) || list.length === 0) continue
+    const marked = await markIgnoredFiles(list)
+    if (marked.some((file, at) => !!file.ignored !== !!list[at]?.ignored)) {
+      turns[index] = marked
+      changed = true
+    }
+  }
+  if (!changed) return
+  try {
+    writeSessionMetaRecord(sessionFile, { turns })
+  } catch (error) {
+    log('refresh turn files failed', String(error))
+  }
+}
+
 function buildTranscript(agentSession) {
   const items = []
   const toolItems = new Map()
@@ -694,7 +750,8 @@ function buildTranscript(agentSession) {
       if (!pendingTurn.entryId) pendingTurn.entryId = lastEntryId ?? undefined
       if (turnFiles.size > 0) pendingTurn.files = [...turnFiles.values()]
       const persisted = persistedTurns[String(transcriptTurnIndex)]
-      if (Array.isArray(persisted) && persisted.length > 0) pendingTurn.files = persisted
+      // 宿主落盘的列表已经按忽略规则筛过：空数组代表这一轮确实没有变更
+      if (Array.isArray(persisted)) pendingTurn.files = persisted
       items.push(pendingTurn)
       pendingTurn = null
       turnFiles = new Map()
@@ -728,7 +785,7 @@ function buildTranscript(agentSession) {
     if (entryIds.has(message.timestamp)) lastEntryId = entryIds.get(message.timestamp)
     if (message.role === 'custom') {
       // 子代理完成后的唤醒通知是 custom 消息：不渲染的话，子代理结果在界面上就凭空消失了
-      const text = cleanCustomNotice(textOfContent(message.content))
+      const text = cleanCustomNotice(textOfContent(message.content), t)
       if (text.trim()) {
         const itemId = nextId()
         items.push({
@@ -949,6 +1006,7 @@ function buildTranscript(agentSession) {
 function sessionEntryKind(entry) {
   if (entry?.type === 'message') {
     const role = entry.message?.role
+    if (role === 'system') return 'system'
     if (role === 'user') return 'user'
     if (role === 'assistant') return 'assistant'
     if (role === 'toolResult' || role === 'bashExecution') return 'tool'
@@ -959,6 +1017,7 @@ function sessionEntryKind(entry) {
     entry?.type === 'compaction' ||
     entry?.type === 'branch_summary' ||
     entry?.type === 'custom' ||
+    entry?.type === 'custom_message' ||
     entry?.type === 'label' ||
     entry?.type === 'session_info' ||
     entry?.type === 'model_change' ||
@@ -971,13 +1030,50 @@ function sessionEntryKind(entry) {
   return 'other'
 }
 
+/**
+ * 工具结果本身只有工具名，看不出「这一步在做什么」。
+ * 会话树里把参数里最像目标的那一项提出来当行文本。
+ */
+function summarizeToolArgs(args) {
+  if (!args || typeof args !== 'object') return ''
+  // label 是调用方自己给的短标题，最能代表这一步在做什么
+  if (typeof args.label === 'string' && args.label.trim()) {
+    const label = args.label.replace(/\s+/g, ' ').trim()
+    const agent = typeof args.agent === 'string' ? args.agent.trim() : ''
+    return agent ? `${label} · ${agent}` : label
+  }
+  for (const key of ['command', 'file_path', 'path', 'pattern', 'query', 'url', 'description', 'task', 'prompt', 'name']) {
+    const value = args[key]
+    if (typeof value === 'string' && value.trim()) return value.replace(/\s+/g, ' ').trim()
+  }
+  try {
+    const json = JSON.stringify(args)
+    return json && json !== '{}' ? json : ''
+  } catch {
+    return ''
+  }
+}
+
+/** toolCallId → 调用参数；工具结果行靠它还原出可读的目标 */
+function collectToolCalls(manager) {
+  const calls = new Map()
+  for (const entry of manager?.getEntries?.() ?? []) {
+    if (entry?.type !== 'message' || entry.message?.role !== 'assistant') continue
+    for (const part of entry.message.content ?? []) {
+      if (part?.type === 'toolCall') calls.set(part.id, { name: part.name, args: part.arguments })
+    }
+  }
+  return calls
+}
+
 function sessionEntryText(entry) {
   if (!entry) return ''
   if (entry.type === 'message') {
     const message = entry.message ?? {}
-    if (message.role === 'toolResult') return String(message.toolName ?? 'tool')
+    if (message.role === 'system') return ''
+    if (message.role === 'toolResult') return ''
     if (message.role === 'bashExecution') return `! ${String(message.command ?? '')}`
-    if (message.role === 'custom') return cleanCustomNotice(textOfContent(message.content))
+    if (message.role === 'custom') return cleanCustomNotice(textOfContent(message.content), t)
     return textOfContent(message.content)
   }
   if (entry.type === 'compaction' || entry.type === 'branch_summary') {
@@ -987,9 +1083,11 @@ function sessionEntryText(entry) {
   if (entry.type === 'model_change') return `${entry.provider}/${entry.modelId}`
   if (entry.type === 'thinking_level_change') return String(entry.thinkingLevel ?? '')
   if (entry.type === 'label') return String(entry.label ?? '')
-  if (entry.type === 'custom' || entry.type === 'custom_message') {
-    return String(entry.customType ?? '')
+  // 扩展消息（子代理通知等）真正有价值的是正文，类型名只作为兜底
+  if (entry.type === 'custom_message') {
+    return cleanCustomNotice(textOfContent(entry.content), t) || String(entry.customType ?? '')
   }
+  if (entry.type === 'custom') return String(entry.customType ?? '')
   if (entry.type === 'context_edit') return 'context edit'
   if (entry.type === 'usage') return String(entry.kind ?? 'usage')
   return ''
@@ -1000,9 +1098,31 @@ function buildSessionTree() {
   if (!manager?.getTree) return []
   const activeIds = new Set((manager.getBranch?.() ?? []).map((entry) => entry.id))
   const leafId = manager.getLeafId?.() ?? null
+  const toolCalls = collectToolCalls(manager)
   const mapNode = (node) => {
     const entry = node.entry
-    const text = sessionEntryText(entry).replace(/\s+/g, ' ').trim()
+    const isToolResult = entry.type === 'message' && entry.message?.role === 'toolResult'
+    /*
+     * 工具结果行：优先用调用参数（「这一步做了什么」），
+     * 拿不到参数时退回结果首行——失败的工具调用只有报错内容能说明问题。
+     */
+    const text = (
+      isToolResult
+        ? summarizeToolArgs(toolCalls.get(entry.message?.toolCallId)?.args) ||
+          textOfContent(entry.message?.content)
+        : sessionEntryText(entry)
+    )
+      .replace(/\s+/g, ' ')
+      .trim()
+    const stopReason = entry.type === 'message' ? entry.message?.stopReason : undefined
+    // 只有工具调用、没有正文的助手消息：把调用了哪些工具带上，行才不是空的
+    const toolNames =
+      entry.type === 'message' && entry.message?.role === 'assistant'
+        ? (entry.message.content ?? [])
+            .filter((part) => part?.type === 'toolCall')
+            .map((part) => String(part.name ?? ''))
+            .filter(Boolean)
+        : []
     return {
       id: entry.id,
       parentId: entry.parentId ?? null,
@@ -1012,6 +1132,11 @@ function buildSessionTree() {
       at: Date.parse(entry.timestamp ?? '') || 0,
       active: activeIds.has(entry.id),
       current: entry.id === leafId,
+      ...(isToolResult ? { toolName: String(entry.message?.toolName ?? 'tool') } : {}),
+      ...(toolNames.length > 0 ? { tools: toolNames } : {}),
+      ...(entry.type === 'message' && (entry.message?.isError === true || stopReason === 'error' || stopReason === 'aborted')
+        ? { isError: true }
+        : {}),
       children: (node.children ?? []).map(mapNode)
     }
   }
@@ -1084,7 +1209,7 @@ async function requestApproval(toolCall, args, signal) {
     cwd,
     protectedPaths: policyProtectedPaths()
   }).catch(() => null)
-  send({
+  const payload = {
     type: 'approval-required',
     requestId,
     toolCallId: toolCall.id,
@@ -1092,7 +1217,8 @@ async function requestApproval(toolCall, args, signal) {
     args,
     canAlwaysAllow: !!alwaysGrant,
     ...(alwaysGrant ? { alwaysLabel: alwaysLabelFor(alwaysGrant) } : {})
-  })
+  }
+  send(payload)
   ledger?.append('approval.requested', {
     requestId,
     toolCallId: toolCall.id,
@@ -1104,10 +1230,12 @@ async function requestApproval(toolCall, args, signal) {
     const finish = (value) => {
       clearTimeout(timer)
       pendingApprovals.delete(requestId)
+      pendingApprovalPayloads.delete(requestId)
       resolve(value)
     }
     const timer = setTimeout(() => finish('deny'), APPROVAL_TIMEOUT_MS)
     pendingApprovals.set(requestId, finish)
+    pendingApprovalPayloads.set(requestId, payload)
 
     if (signal) {
       if (signal.aborted) finish('deny')
@@ -1166,6 +1294,18 @@ function denyAllPending(reason) {
     log('pending approval denied:', reason)
   }
   pendingApprovals.clear()
+  pendingApprovalPayloads.clear()
+}
+
+/**
+ * 把还没答复的审批重新发给刚连上的页面。
+ *
+ * 刷新时页面内存里的审批队列一起没了，而这个 host 仍在等用户点按钮。
+ * 不补发的话界面既不显示「等待授权」，也没地方可点，那一轮就静默卡死——
+ * 用户看到的就是「刷新后回复停住」。
+ */
+function resendPendingApprovals() {
+  for (const payload of pendingApprovalPayloads.values()) send(payload)
 }
 
 // ---------------------------------------------------------------- 设置快照
@@ -3956,6 +4096,8 @@ function attachSession(agentSession) {
     switch (event.type) {
       case 'agent_start':
         runTurnFiles = new Map()
+        // 忽略判定按轮缓存：每轮开始时重新问 git，中途改 .gitignore 也能生效
+        runIgnoreCache = null
         // 脚本生成的 Excel/PDF 等没有统一 diff，靠执行前后的文件快照补进产物
         turnScanBefore = scanWorkspace(cwd)
         pendingDiffTasks.clear()
@@ -3984,7 +4126,7 @@ function attachSession(agentSession) {
           }
         } else if (event.message?.role === 'custom') {
           // 子代理完成通知：实时链路也要显示，否则只有重新打开会话才看得到结果
-          const text = cleanCustomNotice(textOfContent(event.message.content))
+          const text = cleanCustomNotice(textOfContent(event.message.content), t)
           if (text.trim()) send({ type: 'notice', level: 'info', text })
         }
         break
@@ -4012,8 +4154,11 @@ function attachSession(agentSession) {
       case 'tool_execution_end': {
         const taskLedger = runLedger
         const task = (async () => {
-          const diff = await diffForToolEnd(event)
+          let diff = await diffForToolEnd(event)
           if (diff && diff.path) {
+            // 被 .gitignore 排除的文件仍可能有精确 diff（agent 主动写了 out/ 里的文件），
+            // 标记出来让界面按「不算变更」处理，而不是直接从工具结果里抹掉。
+            if (await isIgnoredPath(diff.path)) diff = { ...diff, ignored: true }
             const prev = runTurnFiles.get(diff.path) ?? {
               path: diff.path,
               additions: 0,
@@ -4071,8 +4216,11 @@ function attachSession(agentSession) {
           // 把快照差集并进这一轮的文件列表：write/edit 已有的文本 diff 优先，
           // 快照只补它们没覆盖到的文件（脚本产物、二进制文件）
           for (const change of diffScans(turnScanBefore, scanWorkspace(cwd))) {
-            runTurnFiles.set(join(cwd ?? '', change.path), {
-              path: join(cwd ?? '', change.path),
+            const path = join(cwd ?? '', change.path)
+            // 同一个文件已经被 write/edit 记过：保留它更精确的行数与 patch
+            if (runTurnFiles.has(path)) continue
+            runTurnFiles.set(path, {
+              path,
               additions: change.status === 'added' ? change.size : 0,
               deletions: 0,
               status: change.status,
@@ -4080,9 +4228,13 @@ function attachSession(agentSession) {
             })
           }
           turnScanBefore = null
-          const files = [...runTurnFiles.values()]
+          // 被 .gitignore 排除的产物（构建输出、缓存、日志）打上标记：
+          // 产物面板照常展示，「变更文件」不统计它们
+          const files = await markIgnoredFiles([...runTurnFiles.values()])
           const sessionFile = session?.sessionFile
-          if (sessionFile && files.length > 0) {
+          // 空列表也要落盘：重新打开会话时不能退回用工具 diff 再拼一份，
+          // 否则这一轮「没有变更」的结论会丢掉
+          if (sessionFile) {
             const userCount = (session?.messages ?? []).filter((message) => message.role === 'user').length
             persistSessionTurnFiles(sessionFile, Math.max(0, userCount - 1), files)
           }
@@ -4102,7 +4254,9 @@ function attachSession(agentSession) {
               type: 'run-end',
               aborted: !!event.aborted,
               entryId,
-              ...(files.length > 0 ? { files } : {})
+              // 显式给出数组（可能是空数组）：页面不能在没有 files 时
+              // 退回用工具 diff 自己拼一份，那会和产物分层打架
+              files
             },
             () => {
               send({ type: 'status', context: contextInfo() })
@@ -4366,6 +4520,8 @@ async function startPiSession({
   const metaFile = file ?? providedManager?.sessionFile ?? null
   const stateFile = metaFile ?? created.sessionFile ?? null
   const storedRecord = stateFile ? readSessionMetaRecord(stateFile) : {}
+  // 老会话里落盘的轮次列表还没有忽略标记，先按当前规则补一遍
+  if (stateFile) await refreshPersistedTurnFiles(stateFile)
   const storedSpec = normalizeToolSpec(storedRecord.toolSpec)
   // 会话里存过的权限档位优先，新会话沿用当前选择
   const storedPermission = normalizePermissionMode(storedRecord.permission)
@@ -5175,6 +5331,19 @@ async function handlePi(command) {
     case 'list-sessions':
       send({ type: 'sessions', sessions: await listSessions() })
       break
+    case 'attach-session': {
+      // 刷新页面／另一个客户端连入时走这里：会话已经在这个 host 里跑着，
+      // 重建会 dispose + abort，正在生成的一轮直接夭折（这就是「刷新即中断」
+      // 的真身）。所以只重发快照 + ready，让新页面认回这条通道。
+      //
+      // 顺序不能反：先快照后 ready。ready 会让页面去拉会话列表，而列表到达时
+      // 如果页面还没见过这个会话，它会自己 open-session——那又会重建一遍。
+      if (session) sendSessionSnapshot()
+      send({ type: 'ready', node: process.versions.node, mode: 'pi', cwd })
+      // 快照之后补发未决审批：页面重建了审批队列，但 host 还在等它答复
+      resendPendingApprovals()
+      break
+    }
     case 'rename-session-file':
       await renameSessionFileOnDisk(command.file, command.name)
       break
@@ -5626,7 +5795,16 @@ async function runUserBash(command, excludeFromContext) {
       },
       { excludeFromContext: !!excludeFromContext, id }
     )
-    const produced = diffScans(before, scanWorkspace(cwd))
+    // 用户手动跑的 ! 命令同理：产物照报，被忽略的只是不计入「变更文件」
+    const produced = await markIgnoredFiles(
+      diffScans(before, scanWorkspace(cwd)).map((change) => ({
+        path: join(cwd ?? '', change.path),
+        additions: change.status === 'added' ? change.size : 0,
+        deletions: 0,
+        status: change.status,
+        patch: ''
+      }))
+    )
     send({
       type: 'bash-end',
       id,
@@ -5636,15 +5814,7 @@ async function runUserBash(command, excludeFromContext) {
       truncated: result.truncated,
       excludeFromContext: !!excludeFromContext,
       ...(produced.length > 0
-        ? {
-            files: produced.map((change) => ({
-              path: join(cwd ?? '', change.path),
-              additions: change.status === 'added' ? change.size : 0,
-              deletions: 0,
-              status: change.status,
-              patch: ''
-            }))
-          }
+        ? { files: produced }
         : {}),
       at: Date.now()
     })
@@ -5777,6 +5947,9 @@ function finishPrompt() {
 
 // ---------------------------------------------------------------- mock 模式
 
+/** 演示模式没有 SDK 会话对象，认领通道时靠它把当前这一条再报一遍 */
+let mockSession = null
+
 function startMockSession() {
   sessionCounter += 1
   const id = `mock-${sessionCounter}`
@@ -5788,9 +5961,14 @@ function startMockSession() {
     contextWindow: 128000,
     maxTokens: 8192
   }
+  mockSession = { file: null, id, cwd: cwd ?? '', name: t('演示会话', 'Demo chat') }
+  sendMockSnapshot()
+}
+
+function sendMockSnapshot() {
   send({
     type: 'session',
-    session: { file: null, id, cwd: cwd ?? '', name: t('演示会话', 'Demo chat') },
+    session: mockSession,
     messages: [],
     model: selectedModel,
     thinking,
@@ -5822,6 +6000,12 @@ async function handleMock(command) {
     case 'new-session':
     case 'open-session':
       startMockSession()
+      break
+    case 'attach-session':
+      // 演示会话没有落盘文件，认领时把当前会话再报一遍即可
+      if (mockSession) sendMockSnapshot()
+      send({ type: 'ready', node: process.versions.node, mode: 'mock', cwd })
+      resendPendingApprovals()
       break
     case 'list-sessions':
       send({ type: 'sessions', sessions: [] })
@@ -5891,6 +6075,12 @@ async function handleMock(command) {
     case 'abort':
       mockAborted = true
       break
+    case 'approval': {
+      // 演示模式的审批也要能点：少了这一条，mock 轮次会一直挂在等审批
+      const finish = pendingApprovals.get(command.requestId)
+      if (finish) finish(command.decision)
+      break
+    }
     case 'set-permission': {
       const next = normalizePermissionMode(command.mode)
       if (next) {
@@ -5930,12 +6120,21 @@ async function mockRun(text) {
 
   const requestId = randomUUID()
   const toolCallId = randomUUID()
-  send({ type: 'approval-required', requestId, toolCallId, toolName: 'bash', args: { command: 'ls -la' } })
+  const payload = {
+    type: 'approval-required',
+    requestId,
+    toolCallId,
+    toolName: 'bash',
+    args: { command: 'ls -la' }
+  }
+  send(payload)
+  pendingApprovalPayloads.set(requestId, payload)
   send({ type: 'tool-start', toolCallId, toolName: 'bash', args: { command: 'ls -la' } })
   await new Promise((resolve) => {
     const timer = setTimeout(resolve, 15000)
     pendingApprovals.set(requestId, (decision) => {
       clearTimeout(timer)
+      pendingApprovalPayloads.delete(requestId)
       resolve(decision)
     })
   })
@@ -5982,7 +6181,9 @@ const READ_ONLY_COMMANDS = new Set([
   'read-file',
   'settings-snapshot',
   'models',
-  'context-details'
+  'context-details',
+  // 认领通道只重发快照：让刷新后的页面马上看到运行态，不排队等建会话
+  'attach-session'
 ])
 
 process.on('message', (command) => {

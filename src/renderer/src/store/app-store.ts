@@ -10,6 +10,7 @@ import { nextModel } from '../lib/model-cycle'
 import {
   channelHoldsSession,
   pickRecyclableChannels,
+  planChannelAdoption,
   planSessionChannel,
   resolveActiveChannel,
   type ChannelPlan
@@ -959,6 +960,60 @@ export const useAppStore = create<AppState>((set, get) => {
     const target = channel ?? primaryChannel(workspace)
     ensureSlice(workspace, target)
     window.pi.send(workspace, { type: 'init', cwd: workspace }, target)
+  }
+
+  /**
+   * 刷新页面后把新页面接回宿主上仍在跑的通道。
+   *
+   * 刷新只丢了渲染层的内存状态，服务器上的 host 进程还在跑。若此时按
+   * lastSessionFile 在主通道上重新 open-session，同一个会话文件会被两个 host
+   * 各开一份：旧的那份继续生成，新的那份不在流式，界面就显示成
+   * 「回复停住、会话变成空闲」——这正是刷新后会话看起来被打断的原因。
+   *
+   * 这里先问宿主「还有哪些通道活着」，认回装着上次那个会话的那条，
+   * 用 attach-session 让它重发快照（不重建会话，所以不会 abort 当前轮）。
+   * 拿不到清单（旧宿主、接口出错）时退回原来的行为，不影响可用性。
+   */
+  const adoptRunningChannels = async (workspace: string, lastSessionFile: string | null): Promise<boolean> => {
+    let live: Awaited<ReturnType<typeof window.pi.listChannels>> = []
+    try {
+      live = await window.pi.listChannels()
+    } catch {
+      return false
+    }
+    if (!Array.isArray(live) || live.length === 0) return false
+    const plan = planChannelAdoption(workspace, lastSessionFile, live)
+    if (!plan.alive) return false
+    // 新页面的通道号从 0 开始，而宿主上可能已经存在 ch1、ch2：
+    // 这里把序号抬到已存在的最大值之后，后续新会话不会接管别人的通道键。
+    bumpChannelSeq(plan.channel)
+    ensureSlice(workspace, plan.channel)
+    set((state) => ({
+      // 主通道（键 = 工作区）此时还没有 host，切走后再用会白开一个；
+      // 只保留认回来的这条，界面上不会同时出现两份同一工作区。
+      slices: Object.fromEntries(
+        Object.entries(state.slices).filter(
+          ([key, slice]) => key === plan.channel || slice.workspace !== workspace
+        )
+      ),
+      activeChannels: { ...state.activeChannels, [workspace]: plan.channel },
+      channelUsedAt: { ...state.channelUsedAt, [plan.channel]: Date.now() }
+    }))
+    // 只认领一条：同一个项目可能有别的标签页或手机端正在用其他通道，
+    // 刷新不该把别人的 host 一起关掉。
+    window.pi.send(workspace, { type: 'attach-session' }, plan.channel)
+    return true
+  }
+
+  /**
+   * 把通道序号抬到某个已存在通道之后。
+   * 通道键形如 `${workspace}\u0000ch3`，取不到序号就保持原样。
+   */
+  const bumpChannelSeq = (channel: string): void => {
+    const match = /\u0000ch(\d+)$/.exec(channel)
+    if (!match) return
+    const value = Number(match[1])
+    if (Number.isFinite(value) && value > channelSeq) channelSeq = value
   }
 
   const ensureSlice = (workspace: string, channel?: string): string => {
@@ -1919,8 +1974,10 @@ export const useAppStore = create<AppState>((set, get) => {
                         at: now,
                         entryId: event.entryId,
                         files:
-                          event.files && event.files.length > 0
-                            ? event.files
+                          Array.isArray(event.files)
+                            ? // 宿主已经按忽略规则筛过一遍：空数组就是「这一轮没有变更」，
+                              // 不能退回用工具 diff 自己拼，否则被忽略的文件又会被算进来
+                              event.files
                             : fileMap.size > 0
                               ? [...fileMap.values()]
                               : undefined
@@ -2385,7 +2442,15 @@ export const useAppStore = create<AppState>((set, get) => {
         }, step.afterMs)
       }
 
-      if (workspace) startWorkspace(workspace)
+      if (workspace) {
+        // 先尝试认回宿主上仍在跑的通道；接上了就只发 attach-session，
+        // 会话继续生成，不会因为刷新被 abort。
+        // devFreshSession 是自动化用的「强制新会话」，接管会让它失效。
+        const adopted = settings.devFreshSession
+          ? false
+          : await adoptRunningChannels(workspace, settings.lastSessionFile ?? null)
+        if (!adopted) startWorkspace(workspace)
+      }
     },
 
     handleEvent(workspace: string, event: HostEvent, channel?: string) {

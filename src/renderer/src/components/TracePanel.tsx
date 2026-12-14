@@ -112,7 +112,11 @@ function groupTurns(events: TraceEvent[], now: number, diffs: Map<string, ToolDi
       const changedFiles = [
         ...new Set(
           list
-            .map((item) => (item.toolCallId ? diffs.get(item.toolCallId)?.path : undefined))
+            // 命中 .gitignore 的文件不算这一轮改了什么
+            .map((item) => {
+              const diff = item.toolCallId ? diffs.get(item.toolCallId) : undefined
+              return diff?.ignored ? undefined : diff?.path
+            })
             .filter((path): path is string => !!path)
         )
       ]
@@ -656,7 +660,10 @@ export function TracePanel(): ReactElement {
     const tools = trace.filter((item) => item.kind === 'tool').length
     const errors = trace.filter((item) => item.isError).length
     const subagents = trace.filter(isSubagent).length
-    const files = new Set([...diffs.values()].map((diff) => diff.path).filter(Boolean)).size
+    // 被 .gitignore 排除的文件不计入「改动文件」统计
+    const files = new Set(
+      [...diffs.values()].filter((diff) => !diff.ignored).map((diff) => diff.path).filter(Boolean)
+    ).size
     const tokens = usage?.totalTokens ?? sessionTokens
     const cost = usage?.cost ?? 0
     const startedAt = trace.length > 0 ? Math.min(...trace.map((item) => item.at)) : 0

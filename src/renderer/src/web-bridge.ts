@@ -6,7 +6,8 @@ import type {
   MobileAccessInfo,
   NotifyTarget,
   PiBridge,
-  RefFileData
+  RefFileData,
+  RunningChannel
 } from '../../shared/protocol'
 import { pickPath } from './lib/workspace-picker'
 import { setConnectionState } from './lib/connection-status'
@@ -154,6 +155,10 @@ export function installWebBridge(): void {
         method: 'POST',
         body: JSON.stringify({ channel })
       })
+    },
+    async listChannels(): Promise<RunningChannel[]> {
+      const result = await api<{ channels?: RunningChannel[] }>('/api/channels')
+      return Array.isArray(result.channels) ? result.channels : []
     },
     onEvent(listener) {
       hostListeners.add(listener)

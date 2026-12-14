@@ -14,6 +14,8 @@ export interface SessionArtifact {
   lastTurn: number
   /** 二进制产物（Excel/PDF/图片等）：没有 diff，只能打开看 */
   binary: boolean
+  /** 命中 .gitignore：属于本会话产物，但不算仓库里的「变更文件」 */
+  ignored: boolean
 }
 
 interface Change {
@@ -22,6 +24,7 @@ interface Change {
   deletions: number
   status: 'added' | 'modified'
   patch: string
+  ignored?: boolean
 }
 
 function toChange(file: TurnFile | ToolDiff): Change | null {
@@ -31,7 +34,8 @@ function toChange(file: TurnFile | ToolDiff): Change | null {
     additions: file.additions,
     deletions: file.deletions,
     status: file.status === 'added' ? 'added' : 'modified',
-    patch: file.patch ?? ''
+    patch: file.patch ?? '',
+    ignored: !!file.ignored
   }
 }
 
@@ -56,7 +60,8 @@ export function collectArtifacts(items: UiItem[]): SessionArtifact[] {
       map.set(change.path, {
         ...change,
         lastTurn: turn,
-        binary: isBinaryArtifact(change.path) || !change.patch
+        binary: isBinaryArtifact(change.path) || !change.patch,
+        ignored: !!change.ignored
       })
       return
     }
@@ -65,6 +70,8 @@ export function collectArtifacts(items: UiItem[]): SessionArtifact[] {
     if (change.status === 'added') prev.status = 'added'
     // 后面的 patch 覆盖前面的，展开时看到的是最终形态
     if (change.patch) prev.patch = change.patch
+    // 只要有一次判定为被忽略就保持忽略：这些文件本来就不进仓库
+    if (change.ignored) prev.ignored = true
     prev.lastTurn = Math.max(prev.lastTurn, turn)
   }
 
@@ -88,7 +95,10 @@ export function collectArtifacts(items: UiItem[]): SessionArtifact[] {
 
     turn += 1
     const summary = (item.files ?? []).map(toChange).filter((change): change is Change => !!change)
-    for (const change of summary.length > 0 ? summary : toolChanges) merge(change)
+    // 宿主给出 files 就是这一轮的结论；没有才回退到工具 diff，
+    // 那覆盖的是中断、没来得及汇总的一轮。
+    const changes = Array.isArray(item.files) ? summary : toolChanges
+    for (const change of changes) merge(change)
     toolChanges = []
   }
 

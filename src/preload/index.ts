@@ -15,6 +15,7 @@ import type {
   OpenerOption,
   PiBridge,
   RefFileData,
+  RunningChannel,
   ScheduledTaskUpdate,
   SubagentRun,
   SubagentRunDetail,
@@ -65,6 +66,9 @@ const bridge: PiBridge = {
   },
   closeChannel(channel: string): Promise<void> {
     return ipcRenderer.invoke('pi:close-channel', channel)
+  },
+  listChannels(): Promise<RunningChannel[]> {
+    return ipcRenderer.invoke('pi:list-channels')
   },
   openPath(path: string): Promise<string | null> {
     return ipcRenderer.invoke('pi:open-path', path)

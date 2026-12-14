@@ -80,6 +80,7 @@ export function DiffView({ diff, cwd }: { diff: ToolDiff; cwd: string | null }):
           <span className="diff-del">−{diff.deletions}</span>
         </span>
         {diff.truncated ? <span className="diff-note">已截断</span> : null}
+        {diff.ignored ? <span className="diff-note">已忽略</span> : null}
       </div>
       <div className="diff-body">
         {rows.map((row, index) => {

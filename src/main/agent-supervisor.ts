@@ -23,11 +23,23 @@ export class AgentSupervisor {
   private initCwd: string | null = null
   private lastOpenFile: string | null = null
   private pending: HostCommand[] = []
+  /** 这条通道现在装的是哪个会话文件；草稿还没有文件时为 null */
+  private liveSessionFile: string | null = null
+  /** 这条通道是否正在跑一轮 */
+  private running = false
 
   constructor(private options: SupervisorOptions) {}
 
   private hostPath(): string {
     return this.options.hostPath
+  }
+
+  /**
+   * 报告通道现状，供宿主把它列给刚刷新／刚连入的页面。
+   * host 进程已经退出时不该再被当成存活通道。
+   */
+  snapshot(): { sessionFile: string | null; streaming: boolean } {
+    return { sessionFile: this.liveSessionFile, streaming: this.running }
   }
 
   start(cwd: string): void {
@@ -61,6 +73,10 @@ export class AgentSupervisor {
       if (!message || typeof message !== 'object') return
       const event = message as HostEvent
       if (event.type === 'ready') this.restarts = 0
+      // 通道现状以 host 实际报的为准：会话换了或这一轮结束了，页面都要能看到
+      if (event.type === 'session') this.liveSessionFile = event.session?.file ?? null
+      else if (event.type === 'run-start') this.running = true
+      else if (event.type === 'run-end') this.running = false
       this.options.onEvent(event)
     })
 
@@ -70,6 +86,9 @@ export class AgentSupervisor {
 
     child.on('exit', (code) => {
       this.child = null
+      // host 退出了就没有通道可言：不能让刷新后的页面认领一条空进程
+      this.liveSessionFile = null
+      this.running = false
       if (this.disposed) return
       const canRestart = this.restarts < 3
       this.options.onExit({ code, restarted: canRestart })

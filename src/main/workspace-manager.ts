@@ -1,5 +1,5 @@
 import { existsSync, statSync } from 'node:fs'
-import type { HostCommand, HostEvent } from '../shared/protocol'
+import type { HostCommand, HostEvent, RunningChannel } from '../shared/protocol'
 import { AgentSupervisor } from './agent-supervisor'
 
 /**
@@ -60,6 +60,25 @@ export class WorkspaceManager {
     return [...this.owners.entries()]
       .filter(([, owner]) => owner === workspace)
       .map(([channel]) => channel)
+  }
+
+  /**
+   * 全部存活通道及其装着的会话。
+   *
+   * 渲染层刷新后内存状态全部丢失，但这里的 host 进程还在跑（刷新不会 dispose，
+   * web 服务的生命周期跟页面无关）。页面必须凭这份清单认回原来那条通道——
+   * 否则它会为主通道重新 init + open-session，同一个会话文件被两份 host 各开一次，
+   * 而新开的那份不在流式中，界面就显示成「回复停住、会话空闲」。
+   */
+  listChannels(): RunningChannel[] {
+    const result: RunningChannel[] = []
+    for (const [channel, owner] of this.owners) {
+      const supervisor = this.supervisors.get(channel)
+      if (!supervisor) continue
+      const { sessionFile, streaming } = supervisor.snapshot()
+      result.push({ channel, workspace: owner, sessionFile, streaming })
+    }
+    return result
   }
 
   disposeChannel(channel: string): void {

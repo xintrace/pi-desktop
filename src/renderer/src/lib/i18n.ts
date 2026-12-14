@@ -743,7 +743,32 @@ const DICT: Record<string, string> = {
   当前位置: 'Current',
   带摘要跳转: 'Jump with summary',
   跳转: 'Jump',
-  '当前正在运行，等这一轮结束再切换分支。':
+  // 会话树的过滤、搜索与行内文案
+  '回到任意一条消息继续；旧分支不会被删除。':
+    'Return to any message to continue; old branches are kept.',
+  '提问、回答与摘要；工具结果和内部记录收起':
+    'Questions, answers and summaries; tool results and bookkeeping are folded away',
+  '包含工具结果、模型切换、用量等全部记录':
+    'Every entry, including tool results, model switches and usage',
+  '只看提问': 'Questions only',
+  '只显示你的提问和分支摘要，回到某次提问最快':
+    'Only your questions and branch summaries; the fastest way back to a prompt',
+  全部记录: 'All entries',
+  全部展开: 'Expand all',
+  全部收起: 'Collapse all',
+  '滚动到当前位置': 'Scroll to current position',
+  '搜索消息、标签或工具名': 'Search messages, labels or tools',
+  清除搜索: 'Clear search',
+  展开: 'Expand',
+  系统: 'System',
+  '（这一轮出错）': '(this turn failed)',
+  '（只有工具调用）': '(tool calls only)',
+  '工具结果': 'Tool result',
+  '双击或 Enter 带摘要跳转，Shift+Enter 直接跳转；↑↓ 移动，←→ 折叠。':
+    'Double-click or Enter jumps with a summary, Shift+Enter jumps directly; ↑↓ moves, ←→ folds.',
+  '没有匹配的节点，换个关键词或切到「全部记录」。':
+    'No matching entries; try another keyword or switch to "All entries".',
+   '当前正在运行，等这一轮结束再切换分支。':
     'This chat is running; wait for the turn to finish before switching branches.',
   '先打开一个会话。': 'Open a chat first.',
   '正在读取会话树…': 'Loading session tree…',
@@ -788,6 +813,7 @@ const DICT: Record<string, string> = {
   只看关键事件: 'Key events only',
   全部事件: 'All events',
   查看完整输出: 'Show full output',
+  展开全文: 'Show full text',
   详情: 'Details',
   '输出 token': 'Output tokens',
   打开子代理详情: 'Open subagent details',
@@ -1269,6 +1295,15 @@ const RULES: Array<[RegExp, (match: RegExpMatchArray) => string]> = [
   [/^(\d+) 个文件 · \+(.+) −(.+)$/, m => `${m[1]} files · +${m[2]} −${m[3]}`],
   [/^第 (\d+) 轮$/, m => `Turn ${m[1]}`],
   [/^显示全部 (\d+) 个事件$/, m => `Show all ${m[1]} events`],
+  // 会话树标题：741 个节点 · 当前视图 63 行 · 2 个分叉
+  [
+    /^(\d+) 个节点 · 当前视图 (\d+) 行(?: · (\d+) 个分叉)?$/,
+    (m) => `${m[1]} entries · ${m[2]} shown${m[3] ? ` · ${m[3]} forks` : ''}`
+  ],
+  // 会话树折叠按钮的提示与计数
+  [/^展开 (\d+) 个后续节点$/, m => `Expand ${m[1]} entries below`],
+  [/^收起 (\d+) 个后续节点$/, m => `Collapse ${m[1]} entries below`],
+  [/^收起这段后续$/, () => 'Collapse this subtree'],
   [/^(\d+) 个$/, m => `${m[1]}`],
   [/^(\d+) 字$/, m => `${m[1]} chars`],
   [/^(\d+) 个可用模型 · 开关控制是否出现在选择器，默认模型决定新建会话$/, m => `${m[1]} models available · toggles control the picker; the default model starts new chats`],
