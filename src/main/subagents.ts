@@ -57,6 +57,30 @@ function readJson(file: string): Record<string, unknown> | null {
   }
 }
 
+/**
+ * runner 写 status.json 是“先截断再写”，读到半截 JSON 时会解析失败。
+ * 这里按 mtime 缓存上一次成功解析的结果：一次读失败就沿用旧状态，
+ * 否则运行中的条目会在列表里忽然消失再出现（界面看着像在闪）。
+ */
+const statusCache = new Map<string, { mtimeMs: number; status: Record<string, unknown> }>()
+
+function readStatusWithCache(dir: string): Record<string, unknown> | null {
+  const file = join(dir, 'status.json')
+  let info
+  try {
+    info = statSync(file)
+  } catch {
+    statusCache.delete(file)
+    return null
+  }
+  const cached = statusCache.get(file)
+  if (cached && cached.mtimeMs === info.mtimeMs) return cached.status
+  const status = readJson(file)
+  if (!status) return cached?.status ?? null
+  statusCache.set(file, { mtimeMs: info.mtimeMs, status })
+  return status
+}
+
 function asString(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
@@ -158,7 +182,7 @@ function liveStatuses(input: {
     for (const entry of entries) {
       if (!SAFE_ID.test(entry)) continue
       const dir = join(root, entry)
-      const status = readJson(join(dir, 'status.json'))
+      const status = readStatusWithCache(dir)
       if (!status || !statusMatchesSession(status, input)) continue
       result.push({ dir, status })
     }
@@ -170,7 +194,7 @@ function liveStatusForRun(runId: string): { dir: string; status: Record<string, 
   if (!SAFE_ID.test(runId)) return null
   for (const root of asyncRoots()) {
     const dir = join(root, runId)
-    const status = readJson(join(dir, 'status.json'))
+    const status = readStatusWithCache(dir)
     if (status && (asString(status.runId) || basename(dir)) === runId) return { dir, status }
   }
   return null
@@ -285,6 +309,11 @@ export function controlSubagentRun(input: {
 function transcriptRange(file: string): { start: number; end: number } {
   if (!existsSync(file)) return { start: 0, end: 0 }
   try {
+    const info = statSync(file)
+    const cacheKey = `${info.size}:${info.mtimeMs}`
+    const cached = rangeCache.get(file)
+    // 运行期每次刷新都会重算范围；文件没变就复用，避免反复整文件解析
+    if (cached && cached.key === cacheKey) return cached.range
     const lines = readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean)
     let start = 0
     let end = 0
@@ -299,11 +328,16 @@ function transcriptRange(file: string): { start: number; end: number } {
         // 半行或损坏的记录跳过
       }
     }
-    return { start, end }
+    const range = { start, end }
+    rangeCache.set(file, { key: cacheKey, range })
+    return range
   } catch {
     return { start: 0, end: 0 }
   }
 }
+
+/** 子代理产物只看不改，用 size+mtime 做失效判断即可 */
+const rangeCache = new Map<string, { key: string; range: { start: number; end: number } }>()
 
 function toRun(metaFile: string): SubagentRun | null {
   const meta = readJson(metaFile)
@@ -415,6 +449,37 @@ function textOfContent(content: unknown): string {
     .join('\n')
 }
 
+/**
+ * 详情缓存：渲染层在每个状态通知后都会重读详情，而运行期大 transcript 每次都全量解析。
+ * 用相关文件的 size+mtime 判断没变就复用同一个对象，既省解析也让渲染层拿到稳定引用。
+ * 只保留最近几次查看的运行：transcript 动辄几百 KB，无上限会一直涨。
+ */
+const DETAIL_CACHE_LIMIT = 4
+const detailCache = new Map<string, { key: string; detail: SubagentRunDetail }>()
+
+function rememberDetail(key: string, key2: string, detail: SubagentRunDetail): void {
+  detailCache.delete(key)
+  detailCache.set(key, { key: key2, detail })
+  while (detailCache.size > DETAIL_CACHE_LIMIT) {
+    const oldest = detailCache.keys().next()
+    if (oldest.done) break
+    detailCache.delete(oldest.value)
+  }
+}
+
+function fileSignature(files: string[]): string {
+  const parts: string[] = []
+  for (const file of files) {
+    try {
+      const info = statSync(file)
+      parts.push(`${info.size}:${info.mtimeMs}`)
+    } catch {
+      parts.push('-')
+    }
+  }
+  return parts.join('|')
+}
+
 export function readSubagentRun(input: {
   sessionFile: string | null
   sessionId: string | null
@@ -430,14 +495,29 @@ export function readSubagentRun(input: {
   if (!meta) {
     const live = liveStatusForRun(input.runId)
     if (!live || !statusMatchesSession(live.status, input)) return null
-    return {
+    const signature = fileSignature([join(live.dir, 'status.json')])
+    const cacheKey = `${base}\u0000live`
+    const cached = detailCache.get(cacheKey)
+    if (cached && cached.key === signature) return cached.detail
+    const detail: SubagentRunDetail = {
       input: '',
       output: readLiveOutput(live.dir),
       transcript: []
     }
+    rememberDetail(cacheKey, signature, detail)
+    return detail
   }
   const wanted = input.sessionId?.trim()
   if (wanted && asString(meta.parentSessionId) !== wanted) return null
+  const cacheKey = base
+  const signature = fileSignature([
+    `${base}_meta.json`,
+    `${base}_input.md`,
+    `${base}_output.md`,
+    `${base}_transcript.jsonl`
+  ])
+  const cached = detailCache.get(cacheKey)
+  if (cached && cached.key === signature) return cached.detail
   const readText = (suffix: string): string => {
     const file = `${base}${suffix}`
     if (!existsSync(file)) return ''
@@ -481,11 +561,13 @@ export function readSubagentRun(input: {
       ...(toolCalls.length > 0 ? { toolCalls } : {})
     })
   }
-  return {
+  const detail: SubagentRunDetail = {
     input: readText('_input.md'),
     output: readText('_output.md'),
     transcript
   }
+  rememberDetail(cacheKey, signature, detail)
+  return detail
 }
 
 export interface SubagentStatusUpdate {
@@ -494,6 +576,13 @@ export interface SubagentStatusUpdate {
   state: string
   sessionId?: string
 }
+
+/**
+ * 同一个 run 两次通知之间的最小间隔；终态不受限，直接发。
+ * pi-subagents 的 status.json 是按活动流写的（合并窗口 100ms 左右），
+ * 一次运行里每秒可能变几次，不节流会把渲染层刷成每秒重载好几次。
+ */
+const NOTIFY_INTERVAL_MS = 1000
 
 /**
  * pi-subagents 的异步 runner 会持续写 status.json。主进程只做“变化通知”，
@@ -508,9 +597,59 @@ export function startSubagentWatcher(
   >()
   const watchers = new Map<string, FSWatcher>()
   const timers = new Set<ReturnType<typeof setTimeout>>()
+  /** runId -> 排队中的最新通知，同一窗口内只保留最后一条 */
+  const pending = new Map<string, { update: SubagentStatusUpdate; timer: ReturnType<typeof setTimeout> }>()
+  const lastNotified = new Map<string, number>()
   let scanning = false
   let initialized = false
   let disposed = false
+
+  const dropPending = (runId: string): void => {
+    const entry = pending.get(runId)
+    if (!entry) return
+    pending.delete(runId)
+    timers.delete(entry.timer)
+    clearTimeout(entry.timer)
+  }
+
+  const emit = (update: SubagentStatusUpdate): void => {
+    lastNotified.set(update.runId, Date.now())
+    onUpdate(update)
+  }
+
+  /**
+   * 节流通知：窗口内第一条立即发，其后只留最新一条等到窗口结束再发。
+   * 终态（完成/失败/停止/移除）必须立刻让界面知道，走 immediate。
+   */
+  const notify = (update: SubagentStatusUpdate, immediate = false): void => {
+    if (disposed) return
+    const runId = update.runId
+    if (immediate) {
+      dropPending(runId)
+      emit(update)
+      return
+    }
+    const wait = NOTIFY_INTERVAL_MS - (Date.now() - (lastNotified.get(runId) ?? 0))
+    if (wait <= 0) {
+      dropPending(runId)
+      emit(update)
+      return
+    }
+    const queued = pending.get(runId)
+    if (queued) {
+      queued.update = update
+      return
+    }
+    const timer = setTimeout(() => {
+      timers.delete(timer)
+      const current = pending.get(runId)
+      pending.delete(runId)
+      if (disposed || !current) return
+      emit(current.update)
+    }, wait)
+    timers.add(timer)
+    pending.set(runId, { update, timer })
+  }
 
   const refreshWatchers = (): void => {
     for (const root of asyncRoots()) {
@@ -570,9 +709,12 @@ export function startSubagentWatcher(
           const sessionId = asString(status.sessionId)
           signatures.set(statusPath, { sig, cwd, runId, state, sessionId })
           if (!initialized || !cwd) continue
-          onUpdate({ cwd, runId, state, sessionId })
           if (TERMINAL_STATES.has(state)) {
+            // 终态直接发，别让用户卡在“运行中”上多等一个节流窗口
+            notify({ cwd, runId, state, sessionId }, true)
             scheduleRefresh({ cwd, runId, state: 'refresh', sessionId })
+          } else {
+            notify({ cwd, runId, state, sessionId })
           }
         }
       }
@@ -580,12 +722,16 @@ export function startSubagentWatcher(
         if (seen.has(statusPath)) continue
         signatures.delete(statusPath)
         if (initialized && previous.cwd) {
-          onUpdate({
-            cwd: previous.cwd,
-            runId: previous.runId,
-            state: 'removed',
-            sessionId: previous.sessionId
-          })
+          notify(
+            {
+              cwd: previous.cwd,
+              runId: previous.runId,
+              state: 'removed',
+              sessionId: previous.sessionId
+            },
+            true
+          )
+          lastNotified.delete(previous.runId)
         }
       }
     } finally {
@@ -599,10 +745,11 @@ export function startSubagentWatcher(
   return () => {
     disposed = true
     clearInterval(timer)
-    for (const pending of timers) clearTimeout(pending)
+    for (const timer of timers) clearTimeout(timer)
     timers.clear()
+    pending.clear()
+    lastNotified.clear()
     for (const watcher of watchers.values()) watcher.close()
     watchers.clear()
   }
 }
-

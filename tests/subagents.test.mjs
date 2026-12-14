@@ -177,3 +177,125 @@ test('control writes scoped stop and steer requests', async (t) => {
   })
   assert.equal(finished.ok, false)
 })
+
+test('watcher throttles a burst of status writes per run', async (t) => {
+  const f = fixture()
+  const previousTempRoot = process.env.PI_SUBAGENTS_TEMP_ROOT
+  process.env.PI_SUBAGENTS_TEMP_ROOT = f.tempRoot
+  t.after(() => {
+    process.env.PI_SUBAGENTS_TEMP_ROOT = previousTempRoot
+    rmSync(f.root, { recursive: true, force: true })
+  })
+
+  const updates = []
+  const stop = startSubagentWatcher((update) => updates.push(update))
+  t.after(() => stop())
+
+  // 让 watcher 先完成首轮基线扫描，后续变化才算“新事件”
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  const baseline = updates.length
+
+  // runner 的 status.json 是持续流的，这里模拟 1.5 秒内 15 次写入
+  for (let index = 0; index < 15; index += 1) {
+    writeStatus(f.asyncDir, {
+      sessionId: f.sessionFile,
+      cwd: f.workspace,
+      state: 'running',
+      turnCount: index
+    })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+
+  const throttled = updates.length - baseline
+  assert.ok(throttled > 0, 'expected at least one notification')
+  assert.ok(throttled <= 5, `expected throttled notifications, got ${throttled}`)
+  assert.equal(updates[updates.length - 1].state, 'running')
+})
+
+test('watcher reports a terminal state without waiting for the throttle window', async (t) => {
+  const f = fixture()
+  const previousTempRoot = process.env.PI_SUBAGENTS_TEMP_ROOT
+  process.env.PI_SUBAGENTS_TEMP_ROOT = f.tempRoot
+  t.after(() => {
+    process.env.PI_SUBAGENTS_TEMP_ROOT = previousTempRoot
+    rmSync(f.root, { recursive: true, force: true })
+  })
+
+  const updates = []
+  const stop = startSubagentWatcher((update) => updates.push(update))
+  t.after(() => stop())
+
+  writeStatus(f.asyncDir, { sessionId: f.sessionFile, cwd: f.workspace, state: 'running', turnCount: 1 })
+  const deadline = Date.now() + 5000
+  while (!updates.some((item) => item.state === 'running') && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+
+  const startedAt = Date.now()
+  writeStatus(f.asyncDir, { sessionId: f.sessionFile, cwd: f.workspace, state: 'complete', turnCount: 2 })
+  while (!updates.some((item) => item.state === 'complete') && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  const elapsed = Date.now() - startedAt
+
+  assert.ok(
+    updates.some((item) => item.state === 'complete'),
+    'expected the terminal state to be delivered'
+  )
+  assert.ok(elapsed < 900, `terminal state should not wait for the throttle window (took ${elapsed}ms)`)
+})
+
+test('run detail is reused while its artifacts are unchanged', async (t) => {
+  const f = fixture()
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = f.agentDir
+  t.after(() => {
+    process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    rmSync(f.root, { recursive: true, force: true })
+  })
+
+  const artifactDir = join(f.agentDir, 'sessions', 'project', 'subagent-artifacts')
+  mkdirSync(artifactDir, { recursive: true })
+  const base = join(artifactDir, 'run-2_worker')
+  writeFileSync(
+    `${base}_meta.json`,
+    JSON.stringify({
+      runId: 'run-2',
+      agent: 'worker',
+      parentSessionId: 'session-1',
+      exitCode: 0,
+      task: 'cached detail',
+      timestamp: 3000
+    })
+  )
+  writeFileSync(
+    `${base}_transcript.jsonl`,
+    `${JSON.stringify({ role: 'assistant', ts: 1000, message: { content: [{ type: 'text', text: 'first' }] } })}\n`
+  )
+  writeFileSync(`${base}_output.md`, 'first output\n')
+
+  const first = readSubagentRun({
+    sessionFile: f.sessionFile,
+    sessionId: 'session-1',
+    runId: 'run-2',
+    agent: 'worker'
+  })
+  const second = readSubagentRun({
+    sessionFile: f.sessionFile,
+    sessionId: 'session-1',
+    runId: 'run-2',
+    agent: 'worker'
+  })
+  assert.equal(first?.output, 'first output\n')
+  assert.equal(second, first, 'unchanged artifacts should return the cached object')
+
+  writeFileSync(`${base}_output.md`, 'second output\n')
+  const third = readSubagentRun({
+    sessionFile: f.sessionFile,
+    sessionId: 'session-1',
+    runId: 'run-2',
+    agent: 'worker'
+  })
+  assert.equal(third?.output, 'second output\n')
+  assert.notEqual(third, first)
+})

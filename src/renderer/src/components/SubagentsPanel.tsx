@@ -102,22 +102,37 @@ export function SubagentsPanel(): ReactElement {
   const [controlNotice, setControlNotice] = useState<string | null>(null)
   const [steerText, setSteerText] = useState('')
   const wasStreaming = useRef(streaming)
+  /** 已经加载过的会话；只有换会话才回到整页“加载中”，运行期刷新不再清屏 */
+  const loadedSession = useRef<string | null>(null)
+  /** 当前详情属于哪次运行；同一运行刷新时才保留旧内容不闪 */
+  const detailOwner = useRef<string | null>(null)
 
   const sessionFile = session?.file ?? null
   const sessionId = session?.id ?? null
+  const selectedRunId = selected?.runId ?? null
+  const selectedAgent = selected?.agent ?? null
 
   useEffect(() => {
     let cancelled = false
     if (!sessionFile || !sessionId) {
       setRuns([])
       setLoading(false)
+      loadedSession.current = null
       return
     }
-    setLoading(true)
+    const key = `${sessionId}\u0000${sessionFile}`
+    const firstLoad = loadedSession.current !== key
+    if (firstLoad) {
+      // 换会话：先清空上一条会话的运行，避免短暂串台
+      setRuns([])
+      setSelected(null)
+      setLoading(true)
+    }
     void window.pi
       .listSubagentRuns({ workspace: session?.cwd ?? '', sessionFile, sessionId })
       .then((list) => {
         if (cancelled) return
+        loadedSession.current = key
         setRuns(list)
         setSelected((current) => {
           if (focusRunId) {
@@ -132,7 +147,7 @@ export function SubagentsPanel(): ReactElement {
         })
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled && firstLoad) setLoading(false)
       })
     return () => {
       cancelled = true
@@ -147,35 +162,47 @@ export function SubagentsPanel(): ReactElement {
 
   useEffect(() => {
     let cancelled = false
-    if (!selected || !sessionFile || !sessionId) {
+    if (!selectedRunId || !selectedAgent || !sessionFile || !sessionId) {
       setDetail(null)
+      detailOwner.current = null
+      setDetailLoading(false)
       return
     }
-    setDetailLoading(true)
+    const key = `${selectedRunId}\u0000${selectedAgent}`
+    const switched = detailOwner.current !== key
+    if (switched) {
+      // 切到另一次运行：先清空，别把上一条的产物当成这条
+      setDetail(null)
+      setDetailLoading(true)
+    }
     void window.pi
       .readSubagentRun({
         workspace: session?.cwd ?? '',
         sessionFile,
         sessionId,
-        runId: selected.runId,
-        agent: selected.agent
+        runId: selectedRunId,
+        agent: selectedAgent
       })
       .then((result) => {
-        if (!cancelled) setDetail(result)
+        if (cancelled) return
+        detailOwner.current = key
+        setDetail(result)
       })
       .finally(() => {
-        if (!cancelled) setDetailLoading(false)
+        if (cancelled) return
+        // 同一次运行的增量刷新不动 loading，界面上不会闪
+        if (switched) setDetailLoading(false)
       })
     return () => {
       cancelled = true
     }
-  }, [selected, sessionFile, sessionId, session?.cwd, reloadToken, subagentRevision])
+  }, [selectedRunId, selectedAgent, sessionFile, sessionId, session?.cwd, reloadToken, subagentRevision])
 
   useEffect(() => {
     setControlError(null)
     setControlNotice(null)
     setSteerText('')
-  }, [selected?.runId])
+  }, [selectedRunId])
 
   const controlRun = async (action: 'stop' | 'steer'): Promise<void> => {
     if (!selected || !sessionFile || !sessionId || controlBusy) return

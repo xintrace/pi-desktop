@@ -23,6 +23,12 @@ import { apiKeyProviderIds, credentialSourceFor } from './credential-source.mjs'
 import { discoverModels } from './model-discovery.mjs'
 import { openEventLedger } from './event-ledger.mjs'
 import { getProjectTrustDecision, setProjectTrustDecision } from './project-trust.mjs'
+import { augmentProcessPath } from './tool-path.mjs'
+import {
+  findRunningSubagents,
+  formatHandoffNotice,
+  watchSubagentsUntilSettled
+} from './subagent-handoff.mjs'
 import {
   createContextCheckpoint,
   normalizeContextCheckpoint
@@ -47,6 +53,11 @@ import {
 } from './policy.mjs'
 
 process.env.PI_OFFLINE = process.env.PI_OFFLINE ?? '1'
+
+// 从 Finder / Dock 启动时继承的 PATH 只有 /usr/bin 之类，用户装的 qmd、bun、
+// 自定义 node 全都不在。pi 扩展（如 pi-memory 用 execFile('qmd') 探测 qmd）
+// 会因此误报未安装。启动时先把常见工具目录补进 PATH，后续所有子进程都继承。
+augmentProcessPath()
 
 const AGENT_HOST_DIR = dirname(fileURLToPath(import.meta.url))
 /** 内置 pi-subagents：dev 是仓库 node_modules，打包后在 app.asar.unpacked/node_modules */
@@ -355,6 +366,17 @@ let runtime = null
 let session = null
 const pendingPrompts = []
 let promptActive = false
+/** 接管子代理时的取消函数与等待计时器 */
+let cancelHandoff = null
+let handoffTimer = null
+/**
+ * 切走时留下未完成子代理的会话，按会话文件存放。
+ * 只在用户切回对应会话时接管，否则会在别的会话里冒出一条无关的唤醒。
+ * 用 Map 而不是单个变量：用户可能连着切好几个会话，每个都可能留着活。
+ */
+const pendingHandoffs = new Map()
+/** 本进程已经接管过的子代理运行，避免同一份结果唤醒两次 */
+const deliveredHandoffRuns = new Set()
 let cwd = null
 let models = []
 let thinking = 'high'
@@ -2088,34 +2110,6 @@ function npmPresent() {
   return dirs.some((dir) => existsSync(join(dir, 'npm')))
 }
 
-function commonNpmDirs() {
-  const home = process.env.HOME || homedir()
-  const dirs = []
-  const scanVersions = (base, suffix) => {
-    try {
-      const versions = readdirSync(base).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
-      for (const version of versions) dirs.push(join(base, version, suffix))
-    } catch {
-      // 目录不存在时忽略
-    }
-  }
-  if (process.env.NVM_BIN) dirs.push(process.env.NVM_BIN)
-  scanVersions(join(home, '.nvm', 'versions', 'node'), 'bin')
-  scanVersions(join(home, '.fnm', 'node-versions'), join('installation', 'bin'))
-  scanVersions(join(home, '.local', 'share', 'fnm', 'node-versions'), join('installation', 'bin'))
-  if (process.env.VOLTA_HOME) dirs.push(join(process.env.VOLTA_HOME, 'bin'))
-  dirs.push(join(home, '.volta', 'bin'), join(home, '.asdf', 'shims'), join(home, '.local', 'bin'))
-  try {
-    for (const name of readdirSync('/opt/homebrew/opt')) {
-      if (name === 'node' || name.startsWith('node@')) dirs.push(join('/opt/homebrew/opt', name, 'bin'))
-    }
-  } catch {
-    // 没有 Homebrew 时忽略
-  }
-  dirs.push('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin')
-  return dirs
-}
-
 /** 从登录 shell 读取 PATH：覆盖 nvm / volta / 自定义 Node 目录 */
 async function loginShellPath() {
   const shell = process.env.SHELL || '/bin/zsh'
@@ -2135,32 +2129,40 @@ async function loginShellPath() {
   }
 }
 
+let toolPathPromise = null
+
 /**
- * 从 Finder / Dock 启动时 PATH 往往只有 /usr/bin 等，spawn('npm') 会 ENOENT。
- * 依次尝试常见 Node 安装目录和登录 shell 的 PATH，补齐后再调用 pi 的包管理器。
+ * 把用户登录环境里的工具目录补进 process.env.PATH。
+ *
+ * 模块加载时已同步补过一次常见目录；这里再问一次登录 shell，覆盖
+ * ~/.zshrc 里自定义的目录（自装 Node、私有 bin 目录等）。结果是进程级
+ * 副作用，子进程全部继承，所以只在真正要起会话/装包时等它一次。
  */
-async function ensureNpmPath() {
-  if (toolEnvReady) return
-  if (!npmPresent()) {
-    const current = (process.env.PATH ?? '').split(':').filter(Boolean)
-    const found = []
-    for (const dir of commonNpmDirs()) {
-      if (dir && existsSync(join(dir, 'npm')) && !found.includes(dir) && !current.includes(dir)) {
-        found.push(dir)
-      }
-    }
-    if (found.length > 0) process.env.PATH = [...found, ...current].join(':')
-    if (!npmPresent()) {
+function ensureToolPath() {
+  if (!toolPathPromise) {
+    toolPathPromise = (async () => {
+      augmentProcessPath()
       const shellPath = await loginShellPath()
       if (shellPath) {
+        const current = (process.env.PATH ?? '').split(':').filter(Boolean)
         const merged = shellPath.split(':').filter(Boolean)
-        for (const dir of (process.env.PATH ?? '').split(':').filter(Boolean)) {
-          if (dir && !merged.includes(dir)) merged.push(dir)
+        for (const dir of current) {
+          if (!merged.includes(dir)) merged.push(dir)
         }
         process.env.PATH = merged.join(':')
       }
-    }
+    })()
   }
+  return toolPathPromise
+}
+
+/**
+ * 从 Finder / Dock 启动时 PATH 往往只有 /usr/bin 等，spawn('npm') 会 ENOENT。
+ * 先补齐 PATH，再调用 pi 的包管理器。
+ */
+async function ensureNpmPath() {
+  if (toolEnvReady) return
+  await ensureToolPath()
   toolEnvReady = true
   if (!npmPresent()) {
     throw new Error(
@@ -3657,7 +3659,11 @@ function buildAuthProviders() {
   return out
 }
 
-async function disposeSession() {
+/**
+ * 销毁当前会话。
+ * @param nextSessionFile 即将接手的会话文件；只用于把 session_shutdown 的目标告诉扩展
+ */
+async function disposeSession(nextSessionFile = undefined) {
   denyAllPending('session dispose')
   denyAllUiRequests()
   cancelAuthFlow()
@@ -3669,6 +3675,23 @@ async function disposeSession() {
   eventLedger?.append('session.closed', { reason: 'dispose' })
   eventLedger = null
   const current = session
+  // 上一条会话的接管轮询先停掉，避免它在新会话里继续跑
+  cancelHandoff?.()
+  cancelHandoff = null
+  if (handoffTimer) clearTimeout(handoffTimer)
+  handoffTimer = null
+  // 这个会话若还有子代理在跑，记下来：它的唤醒会随实例一起消失，
+  // 等用户切回它时由新实例接管（见 watchOwnSubagents）。
+  if (current) {
+    const ref = { file: current.sessionFile ?? null, id: current.sessionId ?? null }
+    try {
+      const running = ref.file ? findRunningSubagents(ref) : []
+      if (running.length > 0) pendingHandoffs.set(ref.file, ref)
+      else if (ref.file) pendingHandoffs.delete(ref.file)
+    } catch (error) {
+      log('record subagent handoff failed', String(error))
+    }
+  }
   try {
     // 先 abort，让 SDK 把被中断的工具调用结果写回会话，再销毁。
     // 直接 dispose 会留下只有 toolCall、没有 toolResult 的会话，后续无法继续。
@@ -3677,6 +3700,19 @@ async function disposeSession() {
     log('abort before dispose failed', String(error))
   }
   session = null
+  // Pi 的 dispose() 只会把扩展 ctx 标记为失效，不会发 session_shutdown。
+  // pi-subagents 这类扩展靠该事件停掉自己的 result watcher / 通知定时器；
+  // 少了这一步，旧实例的定时器会活到下一个会话里，等子代理跑完投递完成通知时
+  // 撞上已失效的 ctx 而抛错，通知就丢了。
+  try {
+    await current?.extensionRunner?.emit?.({
+      type: 'session_shutdown',
+      reason: 'new',
+      ...(nextSessionFile ? { targetSessionFile: nextSessionFile } : {})
+    })
+  } catch (error) {
+    log('session_shutdown before dispose failed', String(error))
+  }
   try {
     current?.dispose?.()
   } catch (error) {
@@ -4213,7 +4249,7 @@ async function truncateSessionForEdit(entryId, replaceLast) {
     `${[header, ...keep.map((entry) => JSON.stringify(entry))].join('\n')}\n`,
     'utf8'
   )
-  await disposeSession()
+  await disposeSession(file)
   await startPiSession({ file, newCwd: cwd ?? process.cwd(), silent: true })
 }
 
@@ -4241,6 +4277,7 @@ async function startPiSession({
   // 正在跑的一轮直接夭折（多客户端同时在线时每次连入都会触发）。
   if (file && session && (session.sessionFile ?? null) === file) {
     sendSessionSnapshot()
+    watchOwnSubagents()
     return
   }
   // 运行中要换会话：记下来等这一轮跑完再切，不能当场打断。
@@ -4256,7 +4293,7 @@ async function startPiSession({
     })
     return
   }
-  await disposeSession()
+  await disposeSession(file ?? undefined)
 
   cwd = newCwd ?? cwd
   if (!cwd) throw new Error(t('缺少工作区路径', 'Workspace path is required'))
@@ -4286,6 +4323,10 @@ async function startPiSession({
   }
   const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted })
   const sessionManager = providedManager ?? (file ? SessionManager.open(file) : SessionManager.create(cwd))
+
+  // 扩展在 reload 时就会 spawn 外部工具（pi-memory 用 execFile('qmd') 探测 qmd），
+  // 必须先补齐 PATH，否则从 Finder 启动时会误报「需要安装 qmd」。
+  await ensureToolPath()
 
   // 内置 pi-subagents 不会被 SDK 自动发现，需要显式把包目录加进扩展加载路径。
   const resourceLoader = new DefaultResourceLoader({
@@ -4350,6 +4391,11 @@ async function startPiSession({
 
   attachSession(created)
   ensureEventLedger()
+  // 这个会话名下可能还有上一个实例没等到结果的子代理（切走再切回、或 host 重启）。
+  // pi-subagents 的完成唤醒跟着扩展实例走，新实例只认自己接管到的运行，
+  // 这里补一层：由当前实例负责把这些结果交回主会话，否则用户看到的就是
+  // 「子代理跑完了，会话不继续」。
+  watchOwnSubagents()
   ledgerAppend('session.opened', {
     cwd,
     model: toModelInfo(created.model),
@@ -4365,6 +4411,59 @@ async function startPiSession({
   if (silent) return
   send({ type: 'project-trust', cwd, hasResources: hasProjectResources, trusted: projectTrusted })
   sendSessionSnapshot()
+}
+
+/**
+ * 接管当前会话名下的子代理结果。
+ *
+ * 正常派发时 pi-subagents 自己会唤醒主会话，这里看到「没有可接管的运行」就退出，
+ * 不会和原生链路打架。真正起作用的是它管不到的两种情况：
+ * - 切走再切回：运行是上一个扩展实例派的，新实例不认；
+ * - host 重启：派发的实例已经不在了。
+ * 两者都表现为「子代理跑完了，会话不继续」。
+ */
+function watchOwnSubagents() {
+  if (!session) return
+  const ownFile = session.sessionFile ?? null
+  if (!ownFile) return
+  // 只接管「切走时留下未完成子代理」的那个会话。
+  // 当前会话没有留下活，说明子代理的唤醒由 pi-subagents 原生链路负责。
+  const ref = pendingHandoffs.get(ownFile)
+  if (!ref) return
+  // 正在跑自己的一轮：等它结束再接管，避免打断
+  if (session.isStreaming) {
+    if (handoffTimer) clearTimeout(handoffTimer)
+    handoffTimer = setTimeout(() => {
+      handoffTimer = null
+      if (session && !session.isStreaming) watchOwnSubagents()
+    }, 2000)
+    handoffTimer.unref?.()
+    return
+  }
+  cancelHandoff?.()
+  cancelHandoff = watchSubagentsUntilSettled({
+    sessionRef: ref,
+    onSettled: ({ runs, aborted }) => {
+      cancelHandoff = null
+      const target = session
+      if (!target || (target.sessionFile ?? null) !== ref.file) return
+      // 只接管本进程还没交付过的运行；会话历史里早就有别的子代理通知，
+      // 按文本判断会把这次结果一起跳过，所以按 runId 记住自己交付了哪些。
+      const fresh = runs.filter((run) => run.runId && !deliveredHandoffRuns.has(run.runId))
+      if (fresh.length === 0) return
+      for (const run of fresh) deliveredHandoffRuns.add(run.runId)
+      // 交接完成，这个会话不再欠着结果
+      pendingHandoffs.delete(ref.file)
+      const text = formatHandoffNotice(fresh, { aborted })
+      // triggerTurn: true 让主会话直接开新一轮
+      Promise.resolve(
+        target.sendCustomMessage?.(
+          { customType: 'subagent-handoff', content: text, display: true },
+          { triggerTurn: true }
+        )
+      ).catch((error) => log('subagent handoff wake failed', String(error)))
+    }
+  })
 }
 
 /**

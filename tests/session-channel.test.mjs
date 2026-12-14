@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  channelHoldsSession,
   channelSessionKey,
   channelsOf,
   pickRecyclableChannels,
@@ -53,6 +54,54 @@ test('a stale mapping falls back to a fresh channel', () => {
   const plan = planSessionChannel(WS, file, {}, { [channelSessionKey(WS, file)]: 'gone' }, () => 'new')
   assert.equal(plan.channel, 'new')
   assert.equal(plan.created, true)
+})
+
+test('a mapping whose channel now holds another session opens a fresh channel', () => {
+  // 分支、导入、归档重开都会让同一个 host 换到另一个会话文件上，
+  // 映射却还指着它。这时复用就会「点了没反应」，必须重新开一条。
+  const wanted = '/repo/app/a.jsonl'
+  const slices = { [WS]: slice(WS, '/repo/app/fork.jsonl') }
+  const mapping = { [channelSessionKey(WS, wanted)]: WS }
+  let allocated = 0
+  const plan = planSessionChannel(WS, wanted, slices, mapping, () => {
+    allocated += 1
+    return `${WS}\u0000ch1`
+  })
+  assert.equal(plan.created, true)
+  assert.equal(plan.channel, `${WS}\u0000ch1`)
+  assert.equal(allocated, 1)
+})
+
+test('a channel that already claimed the session is reused while it loads', () => {
+  // 会话快照还没回来时靠 pendingOpenFile 认领，连点同一个会话不能各开一条 host
+  const file = '/repo/app/a.jsonl'
+  const slices = { [WS]: { workspace: WS, session: null, streaming: false, pendingOpenFile: file } }
+  const plan = planSessionChannel(WS, file, slices, {}, () => {
+    throw new Error('must reuse the channel that is already loading this session')
+  })
+  assert.equal(plan.channel, WS)
+  assert.equal(plan.created, false)
+})
+
+test('a channel loading a different session is not mistaken for the wanted one', () => {
+  const slices = {
+    [WS]: { workspace: WS, session: null, streaming: false, pendingOpenFile: '/repo/app/other.jsonl' }
+  }
+  const plan = planSessionChannel(WS, '/repo/app/a.jsonl', slices, {}, () => `${WS}\u0000ch2`)
+  assert.equal(plan.created, true)
+  assert.equal(plan.channel, `${WS}\u0000ch2`)
+})
+
+test('holding check compares the session file, not just the channel', () => {
+  assert.equal(channelHoldsSession(slice(WS, '/repo/app/a.jsonl'), '/repo/app/a.jsonl'), true)
+  assert.equal(channelHoldsSession(slice(WS, '/repo/app/fork.jsonl'), '/repo/app/a.jsonl'), false)
+  assert.equal(channelHoldsSession(slice(WS, null), '/repo/app/a.jsonl'), false)
+  assert.equal(channelHoldsSession(undefined, '/repo/app/a.jsonl'), false)
+  // 草稿通道还没有会话文件，认领字段是它唯一的身份
+  assert.equal(
+    channelHoldsSession({ workspace: WS, session: null, streaming: false, pendingOpenFile: '/repo/app/a.jsonl' }, '/repo/app/a.jsonl'),
+    true
+  )
 })
 
 test('channels are grouped by workspace, not by key', () => {

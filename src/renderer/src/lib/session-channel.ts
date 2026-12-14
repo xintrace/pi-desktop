@@ -10,6 +10,8 @@ export interface ChannelSliceLike {
   workspace: string
   session: { file: string | null; id: string } | null
   streaming: boolean
+  /** 刚分配、还没拿到会话快照的通道用它认领目标会话，避免连点开两条 host */
+  pendingOpenFile?: string | null
 }
 
 export interface ChannelPlan {
@@ -24,6 +26,24 @@ export interface ChannelPlan {
 /** 会话键：工作区 + 会话文件，侧栏与会话通道映射都用它 */
 export function channelSessionKey(workspace: string, file: string | null | undefined): string {
   return `${workspace}\u0000${file ?? ''}`
+}
+
+/**
+ * 通道里现在装的是不是这个会话。
+ *
+ * 光看「通道还在」不够：分支、导入会话、归档后重开都会让同一个 host 换到
+ * 另一个会话文件上，映射却还指着它。这时的映射已经过期，复用会让用户点回
+ * 旧会话时界面一动不动（打开逻辑以为「已经在这个会话上了」）。
+ */
+export function channelHoldsSession(
+  slice: ChannelSliceLike | undefined,
+  file: string
+): boolean {
+  if (!slice) return false
+  if (slice.session) return (slice.session.file ?? null) === file
+  // 会话快照还没回来：刚分配的通道靠 pendingOpenFile 认领，
+  // 否则连点同一会话会各开一条 host。
+  return (slice.pendingOpenFile ?? null) === file
 }
 
 /**
@@ -45,14 +65,18 @@ export function planSessionChannel(
   const key = channelSessionKey(workspace, file)
   const mapped = sessionChannels[key]
   if (mapped && slices[mapped]) {
-    return { channel: mapped, created: false, running: slices[mapped].streaming === true }
+    const slice = slices[mapped]
+    // 映射只在通道确实装着这个会话时才算数；已经换了会话的通道要重新开，
+    // 否则点回旧会话没有任何命令发出。
+    if (slice.workspace === workspace && channelHoldsSession(slice, file)) {
+      return { channel: mapped, created: false, running: slice.streaming === true }
+    }
   }
   // 没登记过映射但某条通道正好停在这个会话上：复用它，避免重复开 host
   for (const [channel, slice] of Object.entries(slices)) {
     if (slice.workspace !== workspace) continue
-    if ((slice.session?.file ?? null) === file) {
-      return { channel, created: false, running: slice.streaming === true }
-    }
+    if (!channelHoldsSession(slice, file)) continue
+    return { channel, created: false, running: slice.streaming === true }
   }
   return { channel: allocate(), created: true, running: false }
 }

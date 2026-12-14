@@ -8,6 +8,7 @@ import {
 import { rememberThreadUse } from '../lib/thread-switcher-order'
 import { nextModel } from '../lib/model-cycle'
 import {
+  channelHoldsSession,
   pickRecyclableChannels,
   planSessionChannel,
   resolveActiveChannel,
@@ -1364,14 +1365,23 @@ export const useAppStore = create<AppState>((set, get) => {
           break
         }
         case 'session': {
-          // 会话 -> 通道登记：之后点这个会话时直接切到这条通道，不再重开 host
+          // 会话 -> 通道登记：之后点这个会话时直接切到这条通道，不再重开 host。
+          // 一条通道同一时刻只装一个会话，所以登记新会话时要把它之前指过的
+          // 会话一并摘掉——分支、导入、归档重开都会让 host 换会话，
+          // 留下旧映射就会让用户点回上一会话时误判「已经在这个会话上」。
           if (event.session?.file) {
             const key = sessionKey(workspace, event.session.file)
-            set((state) =>
-              state.sessionChannels[key] === channel
-                ? {}
-                : { sessionChannels: { ...state.sessionChannels, [key]: channel } }
-            )
+            set((state) => {
+              const sessionChannels: Record<string, string> = {}
+              for (const [entryKey, entryChannel] of Object.entries(state.sessionChannels)) {
+                if (entryChannel !== channel || entryKey === key) sessionChannels[entryKey] = entryChannel
+              }
+              if (sessionChannels[key] !== channel) sessionChannels[key] = channel
+              const unchanged =
+                Object.keys(sessionChannels).length === Object.keys(state.sessionChannels).length &&
+                Object.entries(sessionChannels).every(([entryKey, entryChannel]) => state.sessionChannels[entryKey] === entryChannel)
+              return unchanged ? {} : { sessionChannels }
+            })
           }
           // 新会话落盘后，把「#new」占位的草稿迁移到真实会话键下
           migrateDraftSession(workspace, slice.session, event.session)
@@ -2160,6 +2170,9 @@ export const useAppStore = create<AppState>((set, get) => {
             errorText: event.message,
             streaming: false,
             sessionLoading: false,
+            // 打开失败后不能继续替这个会话「占位」：认领字段留着，
+            // planSessionChannel 会认为这条通道已经在开它，用户再点就不发命令了。
+            pendingOpenFile: null,
             ...(s.sessionsLoading ? { sessionsLoading: false, sessionsError: event.message } : {}),
             messages: [
               ...s.messages,
@@ -2649,6 +2662,9 @@ export const useAppStore = create<AppState>((set, get) => {
       const knownModel = get().slices[ownedChannels[0]]?.currentModel ?? null
       patchSlice(channel, {
         session: null,
+        // 复用一条空通道开新会话时，旧的认领跟着一起清掉：
+        // 留着它这条通道会继续拒绝打开原来那个会话。
+        pendingOpenFile: null,
         ...(knownModels.length > 0 && (get().slices[channel]?.models.length ?? 0) === 0
           ? { models: knownModels, currentModel: knownModel }
           : {}),
@@ -2763,9 +2779,13 @@ export const useAppStore = create<AppState>((set, get) => {
       // 会话已经挂着通道就直接切过去（它在后台继续跑），没挂才新开一条并行加载。
       const plan = planChannelFor(workspace, file)
       const channel = plan.channel
-      const currentChannel = channelFor(workspace) ?? primaryChannel(workspace)
-      const current = get().slices[currentChannel]?.session
-      if (!plan.created && current?.file === file) {
+      const shownChannel = channelFor(workspace) ?? primaryChannel(workspace)
+      // 判断「已经在看这个会话」必须同时看「哪条通道」和「通道里是哪个会话」：
+      // 分支、导入、归档重开会把同一个 host 换到另一个会话上，映射过期时
+      // 只看 file 会误判成已经在看，于是点回旧会话一条命令都不发。
+      const current = get().slices[shownChannel]?.session
+      const target = get().slices[channel]
+      if (!plan.created && channel === shownChannel && channelHoldsSession(target, file)) {
         rememberThreadUse(sessionKey(workspace, file))
         if (isMobileWeb()) set({ sidebarCollapsed: true })
         return true
@@ -2789,13 +2809,19 @@ export const useAppStore = create<AppState>((set, get) => {
       focusChannel(workspace, channel)
       // 已在后台跑着的会话不重发 open-session：那会重建 host，把这一轮打断
       if (plan.created) {
+        // 会话快照回来之前先认领目标会话：连点同一个会话时 planSessionChannel
+        // 靠它认出这条通道已经在开了，不会再分配一条新的 host。
         patchSlice(channel, {
           approvals: [],
           modeId: undefined,
           modeName: undefined,
+          pendingOpenFile: file,
           sessionLoading: true,
           queuedPrompts: []
         })
+        set((state) => ({
+          sessionChannels: { ...state.sessionChannels, [sessionKey(workspace, file)]: channel }
+        }))
         const mode = get().modes.find((item) => item.id === get().currentModeId) ?? PRESET_MODES[0]
         window.pi.send(
           workspace,
