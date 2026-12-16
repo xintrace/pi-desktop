@@ -5,7 +5,7 @@ import { DiffView } from './DiffView'
 import { Icon } from './Icon'
 
 /**
- * 本会话产物：把整个会话改过的文件固定汇总在一处。
+ * 本会话文件变更：把整个会话改过的文件固定汇总在一处。
  * 之前只能靠每轮末尾的「变更文件」往下翻，长会话里找不回自己到底动了哪些文件。
  */
 export function ArtifactsPanel(): ReactElement {
@@ -92,7 +92,7 @@ export function ArtifactsPanel(): ReactElement {
     <div className="artifacts-panel">
       <div className="artifacts-head">
         <div className="artifacts-title">
-          本会话产物
+          本会话文件变更
           <span className="artifacts-sub">
             {`${artifacts.length} 个文件 · +${added} −${removed}`}
           </span>

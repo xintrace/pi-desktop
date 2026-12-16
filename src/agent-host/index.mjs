@@ -20,7 +20,6 @@ import { createAutoToolDefinitions } from './auto-tools.mjs'
 import { withoutDuplicateSubagentExtension as dedupeSubagentExtensions } from './builtin-subagents.mjs'
 import {
   diffScans,
-  isBinaryArtifact,
   isNoiseArtifactPath,
   resetScanCache,
   scanWorkspace
@@ -42,6 +41,11 @@ import {
   normalizeContextCheckpoint
 } from './context-checkpoint.mjs'
 import {
+  buildTitleRequest,
+  readSessionTitleMessages,
+  titleFromResponse
+} from './session-title.mjs'
+import {
   createWorkingStateTools,
   normalizePlan,
   normalizeTodos
@@ -52,8 +56,10 @@ import {
   NEVER_AI_APPROVE,
   buildAlwaysGrant,
   buildToolScopeGrant,
+  buildWriteScopeGrant,
   captureTargetGuard,
   canGrantToolScope,
+  canGrantWriteScope,
   isCriticalDestructiveCommand,
   isTargetGuardCurrent,
   matchesAlwaysGrant,
@@ -328,10 +334,7 @@ async function guardToolCall(toolName, args) {
           `Refusing to write into a protected local configuration directory: ${target}`
         )
       }
-      return t(
-        `写入路径不在当前工作区内：${target}`,
-        `Write path is outside the current workspace: ${target}`
-      )
+      return t(`无法写入该路径：${target}`, `Cannot write to this path: ${target}`)
     }
   }
   return null
@@ -1208,6 +1211,9 @@ async function needsApproval(toolName, args) {
 
 function alwaysLabelFor(grant) {
   if (!grant) return undefined
+  if (grant.kind === 'write-scope') {
+    return t('本会话允许写入工作区', 'Allow all writes in this workspace for this chat')
+  }
   if (grant.kind === 'tool-scope') {
     return t(`本会话后续都允许 ${grant.toolName}`, `Always allow ${grant.toolName} for the rest of this chat`)
   }
@@ -1244,12 +1250,20 @@ async function requestApproval(toolCall, args, signal) {
     cwd,
     protectedPaths: policyProtectedPaths()
   }).catch(() => null)
-  const alwaysGrant = await buildAlwaysGrant({
-    toolName,
-    args,
-    cwd,
-    protectedPaths: policyProtectedPaths()
-  }).catch(() => null)
+  /*
+   * 文件工具不再提供「只放行这一个文件」的按钮。
+   * 一次重构要动十几个文件，逐个文件授权等于没放行；改成工作区级授权后，
+   * 想只动这一次的用户仍然有「允许一次」。
+   */
+  const writeScopeGrant = canGrantWriteScope(toolName) ? buildWriteScopeGrant(toolName) : null
+  const alwaysGrant = writeScopeGrant
+    ? null
+    : await buildAlwaysGrant({
+        toolName,
+        args,
+        cwd,
+        protectedPaths: policyProtectedPaths()
+      }).catch(() => null)
   const payload = {
     type: 'approval-required',
     requestId,
@@ -1262,7 +1276,10 @@ async function requestApproval(toolCall, args, signal) {
     canAllowTool: canGrantToolScope(toolName),
     ...(canGrantToolScope(toolName)
       ? { toolAllowLabel: alwaysLabelFor(buildToolScopeGrant(toolName)) }
-      : {})
+      : {}),
+    // 文件写入升级成工作区级放行：一次点击之后同类写入都不再逐个确认
+    canAllowWrite: !!writeScopeGrant,
+    ...(writeScopeGrant ? { writeAllowLabel: alwaysLabelFor(writeScopeGrant) } : {})
   }
   send(payload)
   ledger?.append('approval.requested', {
@@ -1337,6 +1354,17 @@ async function requestApproval(toolCall, args, signal) {
       return undefined
     }
     // 不支持整类放行的工具只能放行这一次
+    sendApprovalResolved(requestId, 'once', toolName, ledger)
+    return undefined
+  }
+  if (decision === 'always-write') {
+    const grant = buildWriteScopeGrant(toolCall.name)
+    if (grant) {
+      scopedGrants.set(grant.key, grant)
+      sendApprovalResolved(requestId, 'always-write', toolName, ledger)
+      return undefined
+    }
+    // 非文件工具没有工作区级写入授权，退化成单次放行
     sendApprovalResolved(requestId, 'once', toolName, ledger)
     return undefined
   }
@@ -1431,7 +1459,6 @@ async function setProviderEnabled(provider, enabled) {
   const settingsManager = session?.settingsManager
   if (!settingsManager) throw new Error(t('没有活动会话', 'No active session'))
   const current = settingsManager.getEnabledModels()
-  const simple = Array.isArray(current) && current.every((pattern) => !String(pattern).includes('*'))
   const allEnabled = new Set(expandEnabledModels(current))
   let next
   if (enabled) {
@@ -2130,6 +2157,89 @@ async function renameSessionFileOnDisk(file, name) {
   send({ type: 'sessions', sessions: await listSessions() })
 }
 
+/**
+ * 智能重命名：读会话内容，让模型起一个标题，再走和手动重命名同一条落盘路径。
+ *
+ * 只做一次独立的小请求，不进主会话：不写历史、不触发审批，也不占住对话队列。
+ * 任何一步失败都只回一条 smart-rename，界面上弹个提示，绝不把错误塞进对话。
+ */
+const SMART_RENAME_TIMEOUT_MS = 20_000
+const SMART_RENAME_MAX_TOKENS = 48
+/** 请求进行中的会话文件；同一个会话重复触发时直接复用，避免并发改同一个文件 */
+const smartRenameInFlight = new Map()
+
+/** 标题请求用当前会话的模型；没有会话时退回默认模型，保证未打开的会话也能改名 */
+function smartRenameModel() {
+  const current = session?.model
+  if (current) return current
+  const preferred = preferredDefaultModel
+  if (preferred) {
+    const resolved = runtime?.getModel(preferred.provider, preferred.id)
+    if (resolved) return resolved
+  }
+  const first = visibleModels()[0]
+  if (!first) return null
+  return runtime?.getModel(first.provider, first.id) ?? null
+}
+
+async function suggestSessionTitle(file) {
+  const { sessionsRoot } = await sessionRoots()
+  if (!insideDir(sessionsRoot, file)) {
+    throw new Error(t('会话文件不在会话目录内', 'Session file is not inside the sessions folder'))
+  }
+  const messages = readSessionTitleMessages(readFileSync(file, 'utf8'))
+  if (messages.length === 0) {
+    throw new Error(t('这个会话还没有可用来起标题的对话', 'This session has no conversation to name yet'))
+  }
+  const model = smartRenameModel()
+  if (!model) throw new Error(t('没有可用模型，无法生成标题', 'No model available to generate a title'))
+  const rt = await ensureRuntime()
+  const { systemPrompt, userPrompt } = buildTitleRequest(messages)
+  const timeoutSignal = AbortSignal.timeout(SMART_RENAME_TIMEOUT_MS)
+  const response = await rt.completeSimple(
+    model,
+    {
+      systemPrompt,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: userPrompt }], timestamp: Date.now() }
+      ]
+    },
+    {
+      maxTokens: SMART_RENAME_MAX_TOKENS,
+      timeoutMs: SMART_RENAME_TIMEOUT_MS,
+      // 一次性请求：不写缓存、不续用服务端会话状态
+      cacheRetention: 'none',
+      signal: timeoutSignal
+    }
+  )
+  const name = titleFromResponse(response)
+  if (!name) {
+    throw new Error(t('模型没有返回可用的标题，稍后再试', 'The model returned no usable title; try again later'))
+  }
+  return name
+}
+
+async function smartRenameSessionFile(file) {
+  if (!file) throw new Error(t('缺少要重命名的会话', 'Missing session to rename'))
+  const pending = smartRenameInFlight.get(file)
+  if (pending) return pending
+  const run = (async () => {
+    try {
+      const name = await suggestSessionTitle(file)
+      await renameSessionFileOnDisk(file, name)
+      send({ type: 'smart-rename', file, ok: true, name })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      log('smart rename failed', message)
+      send({ type: 'smart-rename', file, ok: false, error: message })
+    } finally {
+      smartRenameInFlight.delete(file)
+    }
+  })()
+  smartRenameInFlight.set(file, run)
+  return run
+}
+
 async function archiveSessionToStore(file) {
   const { sessionsRoot, archiveRoot } = await sessionRoots()
   if (!insideDir(sessionsRoot, file))
@@ -2413,11 +2523,6 @@ function normalizePackageEntry(entry) {
 function packageSettingsEntries() {
   const settingsManager = session?.settingsManager
   return settingsManager ? settingsManager.getPackages() : []
-}
-
-function findPackageEntry(source) {
-  const trimmed = String(source ?? '').trim()
-  return packageSettingsEntries().find((entry) => normalizePackageEntry(entry)?.source === trimmed)
 }
 
 async function setPackageEnabled(source, enabled) {
@@ -4435,7 +4540,7 @@ function announceUserEntry(previousId) {
   setTimeout(attempt, 0)
 }
 
-async function truncateSessionForEdit(entryId, replaceLast) {
+async function truncateSessionForEdit(entryId, _replaceLast) {
   if (!session?.sessionFile)
     throw new Error(
       t('当前会话还没有写入磁盘，无法编辑', 'This session is not saved to disk yet and cannot be edited')
@@ -4602,9 +4707,8 @@ async function startPiSession({
   session = created
   selectedModel = toModelInfo(created.model) ?? selectedModel
   thinking = created.thinkingLevel ?? thinking
-  // 历史会话以自己存过的档位为准；新会话一律回到请求审批，
-  // 避免上一个会话的完全权限被静默带进新会话
-  permissionMode = storedPermission ?? 'ask'
+  // 历史会话以自己存过的档位为准；新会话沿用当前档位，不用重新询问权限
+  permissionMode = storedPermission ?? permissionMode
   workingPlan = normalizePlan(storedRecord.plan)
   workingTodos = normalizeTodos(storedRecord.todos)
   contextCheckpoint = normalizeContextCheckpoint(storedRecord.contextCheckpoint)
@@ -4624,7 +4728,6 @@ async function startPiSession({
     modeName: activeToolSpec?.modeName
   })
 
-  const meta = sessionMeta()
   persistActiveToolSpec()
   persistPermissionMode()
   send({ type: 'tools', active: created.getActiveToolNames(), ...toolModePayload(activeToolSpec) })
@@ -5411,6 +5514,9 @@ async function handlePi(command) {
     case 'rename-session-file':
       await renameSessionFileOnDisk(command.file, command.name)
       break
+    case 'smart-rename-session':
+      await smartRenameSessionFile(command.file)
+      break
     case 'archive-session':
       await archiveSessionToStore(command.file)
       break
@@ -6086,6 +6192,15 @@ async function handleMock(command) {
     case 'delete-archived-batch':
     case 'branch-session':
       break
+    case 'smart-rename-session':
+      // 演示模式没有真实对话可读，也回一个像样的标题，免得按钮点了没反应
+      send({
+        type: 'smart-rename',
+        file: command.file,
+        ok: true,
+        name: t('演示会话 · 智能重命名', 'Demo chat · smart rename')
+      })
+      break
     case 'list-models':
       send({ type: 'models', models: selectedModel ? [selectedModel] : [] })
       break
@@ -6268,6 +6383,8 @@ process.on('message', (command) => {
     command.type === 'mcp-logout' ||
     command.type === 'mcp-reconnect' ||
     command.type === 'share-session' ||
+    // 生成标题要走一次网络请求（可能几秒），排在控制队列里会拖住建会话
+    command.type === 'smart-rename-session' ||
     command.type === 'abort'
   ) {
     void dispatchCommand(command)

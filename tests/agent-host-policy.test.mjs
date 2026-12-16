@@ -10,7 +10,9 @@ import {
   argsFingerprint,
   buildAlwaysGrant,
   buildToolScopeGrant,
+  buildWriteScopeGrant,
   canGrantToolScope,
+  canGrantWriteScope,
   commandPrefixForAlways,
   isCommandCoveredByPrefix,
   matchesAlwaysGrant,
@@ -72,13 +74,14 @@ test('workspace path checks resolve symlinks and protected paths', async (t) => 
   })
   assert.equal(inside, await realpath(join(workspace, 'inside.txt')))
 
-  await assert.rejects(
-    resolveWorkspacePath({ workspaceRoot: workspace, path: '../outside/secret.txt' }),
-    (error) => error instanceof PolicyError && error.code === 'OUTSIDE_WORKSPACE'
+  // 工作区外的路径允许写入，但仍按真实路径解析
+  assert.equal(
+    await resolveWorkspacePath({ workspaceRoot: workspace, path: '../outside/secret.txt' }),
+    await realpath(join(outside, 'secret.txt'))
   )
-  await assert.rejects(
-    resolveWorkspacePath({ workspaceRoot: workspace, path: 'escape/secret.txt' }),
-    (error) => error instanceof PolicyError && error.code === 'OUTSIDE_WORKSPACE'
+  assert.equal(
+    await resolveWorkspacePath({ workspaceRoot: workspace, path: 'escape/secret.txt' }),
+    await realpath(join(outside, 'secret.txt'))
   )
   await assert.rejects(
     resolveWorkspacePath({
@@ -187,6 +190,86 @@ test('shell tools can be granted for the whole session', async (t) => {
 test('argument fingerprints are stable across key order', () => {
   assert.equal(argsFingerprint({ a: 1, b: 2 }), argsFingerprint({ b: 2, a: 1 }))
   assert.notEqual(argsFingerprint({ a: 1 }), argsFingerprint({ a: 2 }))
+})
+
+test('file tools can be granted for every write in the workspace', async (t) => {
+  const { root, workspace, outside } = workspaceFixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  assert.equal(canGrantWriteScope('write'), true)
+  assert.equal(canGrantWriteScope('edit'), true)
+  assert.equal(canGrantWriteScope('ast_grep_replace'), true)
+  assert.equal(canGrantWriteScope('bash'), false)
+  assert.equal(canGrantWriteScope('memory_forget'), false)
+
+  const grant = buildWriteScopeGrant('write')
+  assert.equal(grant?.kind, 'write-scope')
+  assert.equal(grant?.key, 'write-scope')
+
+  // 跨文件、跨工具都命中：一次授权之后改别的文件不再逐个询问
+  assert.equal(
+    await matchesAlwaysGrant(grant, {
+      toolName: 'write',
+      args: { path: 'src/other.php', content: 'x' },
+      cwd: workspace
+    }),
+    true
+  )
+  assert.equal(
+    await matchesAlwaysGrant(grant, {
+      toolName: 'edit',
+      args: { file_path: join(workspace, 'nested', 'file.ts'), old_string: 'a', new_string: 'b' },
+      cwd: workspace
+    }),
+    true
+  )
+
+  // 工作区之外的目标同样命中
+  assert.equal(
+    await matchesAlwaysGrant(grant, {
+      toolName: 'write',
+      args: { path: join(outside, 'leak.txt'), content: 'x' },
+      cwd: workspace
+    }),
+    true
+  )
+  // 非文件工具不受这条授权影响
+  assert.equal(
+    await matchesAlwaysGrant(grant, {
+      toolName: 'bash',
+      args: { command: 'ls' },
+      cwd: workspace
+    }),
+    false
+  )
+  assert.equal(buildWriteScopeGrant('bash'), null)
+})
+
+test('workspace write scope does not unlock protected config paths', async (t) => {
+  const { root, workspace } = workspaceFixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const protectedDir = join(workspace, '.pi', 'agent')
+  mkdirSync(protectedDir, { recursive: true })
+
+  const grant = buildWriteScopeGrant('edit')
+  assert.equal(
+    await matchesAlwaysGrant(grant, {
+      toolName: 'edit',
+      args: { path: join(protectedDir, 'models.json'), old_string: 'a', new_string: 'b' },
+      cwd: workspace,
+      protectedPaths: [protectedDir]
+    }),
+    false
+  )
+  assert.equal(
+    await matchesAlwaysGrant(grant, {
+      toolName: 'edit',
+      args: { path: join(workspace, 'ok.txt'), old_string: 'a', new_string: 'b' },
+      cwd: workspace,
+      protectedPaths: [protectedDir]
+    }),
+    true
+  )
 })
 
 test('private config writes use owner-only permissions and replace atomically', (t) => {

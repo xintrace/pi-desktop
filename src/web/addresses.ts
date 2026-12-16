@@ -13,6 +13,25 @@ export function localAddresses(): string[] {
   return [...found]
 }
 
+/**
+ * 这台电脑自己的全部网卡地址（IPv4 与 IPv6）。
+ *
+ * 用来判断「请求是不是本机发出的」：在浏览器里打开 `http://<自己的局域网 IP>:30141`
+ * 时，服务端看到的对端地址就是这条网卡地址，而不是 127.0.0.1。TCP 的源地址无法伪造，
+ * 所以对上其中任一条就说明请求来自这台电脑本身。
+ */
+export function ownAddresses(): string[] {
+  const found = new Set<string>()
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.internal) continue
+      // 链路本地 IPv6 带 `%en0` 后缀，比较时要去掉
+      found.add(entry.address.split('%')[0])
+    }
+  }
+  return [...found]
+}
+
 function isGlobalIpv6(address: string): boolean {
   const value = address.toLowerCase()
   if (value === '::1' || value.startsWith('fe80:')) return false

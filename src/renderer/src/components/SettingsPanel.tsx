@@ -356,7 +356,7 @@ function GeneralTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement 
         <div className="settings-row">
           <div className="settings-row-main">
             <div className="settings-row-title">默认打开方式</div>
-            <div className="settings-row-sub">在产物、文件面板里双击打开文件时用哪个应用</div>
+            <div className="settings-row-sub">在文件变更、文件面板里双击打开文件时用哪个应用</div>
           </div>
           <div className="opener-picker" ref={openerRef}>
             <button
@@ -2667,7 +2667,7 @@ const SHORTCUTS: Array<{ keys: string[]; label: string; hint?: string }> = [
   { keys: shortcutKeys('1', { shift: true }), label: '切换到对话' },
   { keys: shortcutKeys('2', { shift: true }), label: '切换到轨迹' },
   { keys: shortcutKeys('3', { shift: true }), label: '切换到子代理' },
-  { keys: shortcutKeys('4', { shift: true }), label: '切换到产物' },
+  { keys: shortcutKeys('4', { shift: true }), label: '切换到文件变更' },
   { keys: shortcutKeys('5', { shift: true }), label: '切换到任务' },
   { keys: shortcutKeys('6', { shift: true }), label: '切换到定时任务' }
 ]

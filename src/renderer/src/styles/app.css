@@ -515,26 +515,38 @@ body.is-sidebar-resizing {
   place-items: center;
 }
 
-.workspace-pulse {
+/* 运行态：项目行 / 分组会话行 / 合并视图共用一个行右的 loading。
+   和 .session-flag 落在同一条竖线上（点中心距右边界 9px），
+   12px 的 spinner 按 9 - 12/2 = 3px 反推 right，视觉中心才对得齐。
+   绝对定位是为了不受标题长度与「归档 / 更多」按钮占位影响。 */
+.row-running {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: workspace-pulse 1.2s ease-in-out infinite;
-  /* 状态点统一贴到行右固定位置：三类行右边界相同，所以点子在同一条竖线上。
-     绝对定位是必须的——项目行右侧始终有（隐藏的）操作按钮占位，
-     会话行没有，放进 flex 流会让两边的点错开十几像素。 */
   position: absolute;
-  right: 6px;
+  right: 3px;
   top: 50%;
-  margin-top: -3px;
+  margin-top: -6px;
 }
-/* 悬停时用操作按钮替换运行小点 */
-.workspace-item:hover .workspace-pulse,
-.workspace-item:focus-within .workspace-pulse {
-  animation: none;
-  opacity: 0;
+.row-running .spinner {
+  width: 11px;
+  height: 11px;
+  border-color: var(--accent);
+  border-right-color: transparent;
+}
+/* 悬停时让位给操作按钮，和状态点同一套处理 */
+.workspace-item:hover .row-running,
+.workspace-item:focus-within .row-running,
+.session-subitem:hover .row-running,
+.session-subitem:focus-visible .row-running,
+.session-subitem:has(.session-action:focus-visible) .row-running,
+.flat-session:hover .row-running,
+.flat-session:has(.flat-session-main:focus-visible) .row-running,
+.flat-session:has(.session-action:focus-visible) .row-running {
+  visibility: hidden;
 }
 
 .workspace-actions {
@@ -588,15 +600,6 @@ body.is-sidebar-resizing {
   color: var(--accent);
 }
 
-@keyframes workspace-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.3;
-  }
-}
 
 .boot-splash {
   height: 100vh;
@@ -2428,8 +2431,10 @@ body.is-sidebar-resizing {
   min-width: 0;
 }
 
+/* 完全权限的芯片必须是警示红：之前这里被覆写成与「帮我审批」同色，
+   两种状态在输入框里长得一样，等于没提醒。 */
 .composer .permission-chip.is-full {
-  color: var(--warn-text);
+  color: var(--danger);
 }
 
 /* 计划卡在输入框上方：显示这一轮在做什么，不属于输入区本身。
@@ -4630,15 +4635,15 @@ body.is-sidebar-resizing {
   color: var(--label-1);
 }
 
-/* 会话级标记：未读结果 / 等待授权 / 正在运行。
-   跟项目行的 .workspace-pulse 一样留在 flex 流里，位置只取决于行右边界，
-   不随标题长度浮动。 */
+/* 会话级标记：未读结果 / 等待授权。
+   位置只取决于行右边界，不随标题长度浮动。
+   运行态不占这一列，它是行首的 .row-running。 */
 .session-flag {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   flex: 0 0 auto;
-  /* 和项目行的 .workspace-pulse 落在同一条竖线上：同样贴行右固定位置。
+  /* 三类行的右边界相同，状态点于是落在同一条竖线上。
      绝对定位是为了不受标题长度和「归档/更多」按钮占位的影响。 */
   position: absolute;
   right: 6px;
@@ -4647,11 +4652,6 @@ body.is-sidebar-resizing {
 }
 .session-flag.is-unread {
   background: var(--accent);
-}
-.session-flag.is-running {
-  background: var(--accent);
-  /* 正在运行：持续呼吸，和「有结果未读」的静态点区分开 */
-  animation: workspace-pulse 1.2s ease-in-out infinite;
 }
 .session-flag.is-approval {
   background: var(--warn-text);
@@ -4671,6 +4671,29 @@ body.is-sidebar-resizing {
   flex: none;
   /* 让出右侧状态点那一列，置顶图标不会和呼吸灯叠在一起 */
   margin-right: 12px;
+}
+
+/* 智能重命名进行中：和状态点落在同一列（right 6px + 宽 6px 的中心），
+   只是 spinner 有 11px，所以按 11px 宽度反推偏移，视觉中心才对得上 */
+.session-renaming {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  flex: none;
+  position: absolute;
+  right: 3.5px;
+  top: 50%;
+  margin-top: -5.5px;
+}
+.session-renaming .spinner {
+  width: 11px;
+  height: 11px;
+}
+.flat-session .session-renaming {
+  position: static;
+  margin: 0 6px 0 2px;
+  transform: none;
 }
 
 .theme-preset-grid {
@@ -4861,20 +4884,6 @@ body.is-sidebar-resizing {
   /* 让出右侧状态点那一列 */
   padding-right: 12px;
 }
-/* 合并视图里的运行指示点：和分组视图同一套尺寸与呼吸节奏 */
-.flat-running-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: workspace-pulse 1.2s ease-in-out infinite;
-  /* 和另外两个视图的状态点排进同一列 */
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  margin-top: -3px;
-}
 /* 合并视图的会话操作：默认不占位，悬停或键盘聚焦时再出现 */
 .flat-session-actions {
   display: none;
@@ -4882,12 +4891,6 @@ body.is-sidebar-resizing {
   gap: 2px;
   flex: none;
   margin-right: 4px;
-}
-.flat-session:hover .flat-running-dot,
-.flat-session:has(.flat-session-main:focus-visible) .flat-running-dot,
-.flat-session:has(.session-action:focus-visible) .flat-running-dot {
-  /* 状态点让位给操作按钮，和分组视图一致 */
-  visibility: hidden;
 }
 .flat-session:hover .flat-session-actions,
 .flat-session:has(.flat-session-main:focus-visible) .flat-session-actions,
@@ -4954,26 +4957,84 @@ body.is-sidebar-resizing {
 }
 
 .permission-popover {
-  width: 356px;
-  padding: 4px;
+  /* 368 是留出滚动条宽度后仍能放下「完全权限」那一整行说明的下限 */
+  width: 368px;
+  max-width: min(368px, calc(100vw - 24px));
   max-height: min(60vh, 460px);
+  padding: 6px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  gap: 2px;
 }
+
+/* 顶部说明：把「这是会话级设置」提前讲清，避免用户以为改了全局 */
+.permission-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 8px;
+}
+.permission-head-icon {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: var(--chip);
+  color: var(--label-2);
+}
+.permission-head-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.35;
+}
+.permission-head-title {
+  color: var(--label-1);
+  font-size: var(--ui-size);
+  font-weight: var(--font-semibold);
+}
+.permission-head-hint {
+  color: var(--label-4);
+  font-size: var(--text-xs);
+}
+
+.permission-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .permission-item {
   width: 100%;
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 7px 9px;
-  border: 0;
-  border-radius: 7px;
+  gap: 9px;
+  padding: 8px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   background: transparent;
   color: var(--label-2);
   font-size: var(--ui-size);
   text-align: left;
   cursor: pointer;
+  transition:
+    background var(--motion-fast) var(--ease),
+    border-color var(--motion-fast) var(--ease),
+    color var(--motion-fast) var(--ease);
 }
+.permission-item:hover {
+  background: var(--hover);
+  color: var(--label-1);
+}
+/* 选中态靠底色 + 描边 + 右侧勾选三处同时表达，不再只加粗字重 */
+.permission-item.is-active {
+  border-color: var(--border-3);
+  background: color-mix(in srgb, var(--label-1) 6%, transparent);
+  color: var(--label-1);
+}
+
 .permission-item-icon {
   width: 20px;
   height: 20px;
@@ -4982,19 +5043,19 @@ body.is-sidebar-resizing {
   place-items: center;
   color: var(--label-3);
 }
-.permission-item:nth-child(3) .permission-item-icon {
-  color: var(--accent);
+/* 用档位类名取色，避免 nth-child 依赖「有没有分组标题」这种结构细节 */
+.permission-item.is-auto .permission-item-icon {
+  color: var(--warn-text);
 }
-.permission-item:nth-child(4) .permission-item-icon {
+.permission-item.is-full .permission-item-icon {
   color: var(--danger);
 }
-.permission-item:hover {
-  background: var(--hover);
-  color: var(--label-1);
+/* 选中「完全权限」时整行转成警示色，让当前处于无审批状态一眼可见 */
+.permission-item.is-full.is-active {
+  border-color: color-mix(in srgb, var(--danger) 38%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
 }
-.permission-item.is-active {
-  color: var(--label-1);
-}
+
 .permission-item-main {
   flex: 1;
   min-width: 0;
@@ -5002,22 +5063,66 @@ body.is-sidebar-resizing {
   flex-direction: column;
   gap: 2px;
 }
+.permission-item-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 .permission-item-name {
-  font-weight: 500;
+  font-weight: var(--font-medium);
+  line-height: 20px;
 }
 .permission-item.is-active .permission-item-name {
-  font-weight: 600;
+  font-weight: var(--font-semibold);
+}
+.permission-item-tag {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: var(--font-medium);
+  line-height: 15px;
 }
 .permission-item-hint {
   color: var(--label-3);
   font-size: var(--text-xs);
-  line-height: 1.35;
+  line-height: 1.4;
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.permission-item svg {
-  margin-top: 2px;
+
+/* 勾选位始终占位，切换档位时行宽与文案不会左右跳动 */
+.permission-item-check {
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
   flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  color: var(--bg-base);
+}
+.permission-item-check.is-on {
+  /* 用墨色而不是强调色：强调色在 Web 主题是蓝色，会和这三档的中性配色打架 */
+  border-color: var(--label-1);
+  background: var(--label-1);
+}
+.permission-item.is-full .permission-item-check.is-on {
+  border-color: var(--danger);
+  background: var(--danger);
+}
+
+.permission-foot {
+  margin-top: 4px;
+  padding: 7px 8px 3px;
+  border-top: 1px solid var(--border-2);
+  color: var(--label-4);
+  font-size: var(--text-xs);
+  line-height: 1.4;
 }
 
 /* 完全权限风险确认 */
@@ -5041,7 +5146,12 @@ body.is-sidebar-resizing {
   margin-bottom: 3px;
 }
 .permission-risk-warn {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--danger-soft);
   color: var(--danger);
+  line-height: 1.55;
 }
 
 .settings-source-row {
@@ -5839,7 +5949,7 @@ body.is-sidebar-resizing {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 视图切换：宽屏时「对话 / 轨迹」常驻，其余收进三点菜单 */
+/* 视图切换：宽屏时「对话 / 轨迹」常驻在分段控件，其余视图收进右上角常驻便签卡 */
 /*
  * 顶栏视图切换：居中放在顶栏，而不是紧贴会话标题。
  * 贴着标题时读起来像标题的附属标签；脱离标题、单独居中后，
@@ -5902,138 +6012,93 @@ body.is-sidebar-resizing {
   background: var(--plan-accent);
   animation: pulse-dot 1.4s ease-in-out infinite;
 }
-.header-view {
-  position: relative;
-  flex: none;
-  -webkit-app-region: no-drag;
-}
-.header-view-button {
-  position: relative;
-}
-.header-view-button.is-active,
-.header-view-button.is-open {
-  background: var(--active);
-  color: var(--label-1);
-}
 /*
- * 当前视图的归属用 data-view 表达：宽屏时对话 / 轨迹在分段控件里，
- * 菜单按钮只在「当前视图确实收在菜单里」时点亮；
- * 窄屏没有分段控件，轨迹也必须由这个按钮来提示。
+ * 视图便签卡固定在会话框（.chat-main）右上角，右侧边栏开合时不会跟着移动。
+ * 当前项是浅灰实心胶囊而不是左侧竖条。
  */
-.header-view-button[data-view='tree'],
-.header-view-button[data-view='tasks'],
-.header-view-button[data-view='subagents'],
-.header-view-button[data-view='artifacts'],
-.header-view-button[data-view='scheduled'] {
-  background: var(--active);
-  color: var(--label-1);
-}
-/* 窄屏没有分段控件，轨迹也收在菜单里，此时按钮要跟着点亮 */
-@media (max-width: 1180px) {
-  .header-view-button[data-view='trace'] {
-    background: var(--active);
-    color: var(--label-1);
-  }
-}
-.header-view-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: pulse-dot 1.4s ease-in-out infinite;
-}
 .header-view-menu {
   position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
+  top: 12px;
+  right: 12px;
   z-index: 60;
-  min-width: 196px;
-  padding: 4px;
-  border: 0.5px solid var(--border-2);
-  border-radius: var(--radius-md);
-  background: var(--bg-layer-1);
-  box-shadow: var(--shadow-pop);
-  -webkit-app-region: no-drag;
-}
-.header-view-group {
+  min-width: 216px;
   display: flex;
   flex-direction: column;
+  gap: 2px;
+  padding: 10px;
+  border: 0.5px solid var(--border-2);
+  border-radius: 14px;
+  background: var(--bg-layer-1);
+  box-shadow:
+    0 4px 14px rgba(15, 17, 21, 0.05),
+    0 14px 34px rgba(15, 17, 21, 0.08);
+  -webkit-app-region: no-drag;
 }
-/* 分组标题：只是降低扫读成本的标签，不做成可点条目 */
-.header-view-legend {
-  padding: 6px 9px 2px;
-  color: var(--label-4);
-  font-size: var(--text-xs);
-  line-height: 1.4;
-}
-.header-view-menu > .header-view-group:first-child > .header-view-legend {
-  padding-top: 3px;
-}
-.header-view-sep {
-  height: 0.5px;
-  margin: 4px 6px;
-  background: var(--border-2);
+/* 深色背景上浅投影看不见，换成更实的黑投影把卡片托起来 */
+[data-theme='dark'] .header-view-menu {
+  border-color: var(--border-3);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.32),
+    0 16px 40px rgba(0, 0, 0, 0.42);
 }
 .header-view-menu button {
   position: relative;
   width: 100%;
-  min-height: 30px;
+  min-height: 28px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 9px;
+  gap: 10px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 9px;
   background: transparent;
-  color: var(--label-2);
+  color: var(--label-1);
   font-size: var(--ui-size);
   text-align: left;
   cursor: pointer;
+  transition:
+    background 0.12s var(--ease),
+    color 0.12s var(--ease);
+}
+/* 图标比文字低一档，扫读时先看到名称 */
+.header-view-menu button > svg {
+  flex: none;
+  color: var(--label-3);
 }
 .header-view-menu button:hover {
   background: var(--hover);
   color: var(--label-1);
 }
+.header-view-menu button:hover > svg {
+  color: var(--label-1);
+}
+/* 当前视图：整行浅灰实心，不再用左侧竖条 */
 .header-view-menu button.is-active {
+  background: var(--active);
   color: var(--label-1);
   font-weight: 500;
 }
-/* 当前视图：左侧 2px 竖条，视线不用横跨整行去找对勾 */
-.header-view-menu button::before {
-  content: '';
-  position: absolute;
-  left: 2px;
-  top: 7px;
-  bottom: 7px;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-  opacity: 0;
-}
-.header-view-menu button.is-active::before {
-  opacity: 1;
+.header-view-menu button.is-active > svg {
+  color: var(--label-1);
 }
 /* 会话里还没有内容：仍可点，只降权 */
 .header-view-menu button.is-empty {
-  opacity: 0.6;
+  opacity: 0.55;
 }
 .header-view-menu button.is-empty:hover {
   opacity: 1;
 }
+/* 但用户此刻就停在这个视图，位置本身要读得清，不能再压暗 */
+.header-view-menu button.is-active.is-empty {
+  opacity: 1;
+  color: var(--label-1);
+}
+.header-view-menu button.is-active.is-empty > svg {
+  color: var(--label-1);
+}
 /* 宽屏时「对话 / 轨迹」已经在分段控件里，菜单不必再列一遍；窄屏才出现 */
 @media (min-width: 1181px) {
   .header-view-menu button[data-primary='true'] {
-    display: none;
-  }
-  /* 「会话」组此时只剩会话树一项，组标题反而多一行噪音 */
-  .header-view-menu .header-view-group[data-group='conversation'] > .header-view-legend {
-    display: none;
-  }
-  /* 轨迹正在跑：宽屏由分段控件上的圆点提示，菜单按钮不用再点一次 */
-  .header-view-dot.is-trace-only {
     display: none;
   }
 }
@@ -6042,24 +6107,17 @@ body.is-sidebar-resizing {
   min-width: 0;
 }
 .header-view-count {
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-width: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 999px;
-  background: var(--hover-solid);
   color: var(--label-3);
   font-size: var(--text-xs);
   line-height: 1;
 }
-.header-view-kbd {
-  flex: none;
-  color: var(--label-4);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  letter-spacing: 0.02em;
+/* 当前项已经整行变灰，数字再压一层就糊了，抬回正文色 */
+.header-view-menu button.is-active .header-view-count {
+  color: var(--label-2);
 }
 .header-view-item-dot {
   width: 5px;
@@ -6790,6 +6848,42 @@ body.is-sidebar-resizing {
   display: flex;
   flex-direction: column;
   overflow: auto;
+}
+/* 便签卡视图放进右侧边栏：撑满剩余高度，窄栏里不再需要「回到对话」 */
+.file-panel > .subagents-panel,
+.file-panel > .artifacts-panel,
+.file-panel > .tasks-panel,
+.file-panel > .session-tree-view,
+.file-panel > .artifacts-empty,
+.file-panel > .trace-empty {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+.file-panel .trace-back {
+  display: none;
+}
+/* 子代理面板默认左右分栏，420px 侧栏里改为上下排布 */
+.file-panel .subagents-body {
+  flex-direction: column;
+}
+.file-panel .subagent-list {
+  flex: none;
+  max-height: 42%;
+  border-right: 0;
+  border-bottom: 0.5px solid var(--border-3);
+}
+.file-panel .subagent-main {
+  flex: 1;
+  min-height: 0;
+}
+.file-panel .session-tree-view .panel-head,
+.file-panel .session-tree-toolbar {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.file-panel .session-tree-search {
+  min-width: 140px;
 }
 .side-panel-home {
   flex: 1;
@@ -11209,9 +11303,10 @@ html[data-runtime='web'] .web-unsupported {
     display: inline-flex;
   }
 
-  /* 会话行的状态点要让位，否则会和放出来的按钮叠在一起 */
+  /* 会话行的状态点和运行 loading 都要让位，否则会和放出来的按钮叠在一起 */
   .session-subitem .session-flag,
-  .flat-session .flat-running-dot {
+  .session-subitem .row-running,
+  .flat-session .row-running {
     visibility: hidden;
   }
 

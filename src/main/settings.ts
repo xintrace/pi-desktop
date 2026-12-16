@@ -1,11 +1,13 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
-  SCRATCH_WORKSPACE as SCRATCH,
+  SIDE_PANEL_MAIN_VIEWS,
   type DesktopSettings,
   type PersistedPanelState,
-  type PinnedContext
+  type PinnedContext,
+  type SidePanelMainView
 } from '../shared/protocol'
+import { normalizeLanding } from '../shared/session-landing'
 import { scratchWorkspacePath } from './scratch'
 
 /**
@@ -100,6 +102,10 @@ export function getSettings(): DesktopSettings {
   if (cached.recentWorkspaces.some((item) => isScratchWorkspace(item))) {
     cached = { ...cached, recentWorkspaces: cached.recentWorkspaces.filter((item) => !isScratchWorkspace(item)) }
   }
+  // 旧版把落点存成某个项目的路径，那个值会一直压过「当前打开的项目」。
+  // 读的时候收敛成「跟随当前项目」，升级后不会再出现「切了项目却开回老目录」。
+  const landing = normalizeLanding(cached.defaultWorkspace, scratchWorkspacePath())
+  if (landing !== cached.defaultWorkspace) cached = { ...cached, defaultWorkspace: landing }
   return cached
 }
 
@@ -107,15 +113,9 @@ export function updateSettings(patch: Partial<DesktopSettings>): DesktopSettings
   const next = { ...getSettings(), ...patch }
   // 草稿目录是虚拟工作区：存在性校验会误判，且它不属于项目列表
   if (next.workspace && !isScratchWorkspace(next.workspace) && !existsSync(next.workspace)) next.workspace = null
-  // SCRATCH 是内置草稿目录的哨兵值，不做目录存在性校验
-  if (
-    next.defaultWorkspace &&
-    next.defaultWorkspace !== SCRATCH &&
-    !isScratchWorkspace(next.defaultWorkspace) &&
-    !existsSync(next.defaultWorkspace)
-  ) {
-    next.defaultWorkspace = null
-  }
+  // 落点只记内置默认工作区：项目路径写进设置就会「无论切到哪都开回这个目录」，
+  // 这正是「切了项目、新会话却没跟过去」的成因，读回时一并收敛掉旧值。
+  next.defaultWorkspace = normalizeLanding(next.defaultWorkspace, scratchWorkspacePath())
   next.recentWorkspaces = [
     ...new Set(next.recentWorkspaces.filter((item) => !isScratchWorkspace(item) && existsSync(item)))
   ].slice(0, 12)
@@ -192,8 +192,7 @@ export function updateSettings(patch: Partial<DesktopSettings>): DesktopSettings
     delete next.compactRedactSecrets
   }
   if (next.pinnedSessions !== undefined) {
-    if (!Array.isArray(next.pinnedSessions)) delete next.pinnedSessions
-    else {
+    if (Array.isArray(next.pinnedSessions)) {
       next.pinnedSessions = [
         ...new Set(
           next.pinnedSessions.filter(
@@ -201,12 +200,15 @@ export function updateSettings(patch: Partial<DesktopSettings>): DesktopSettings
           )
         )
       ].slice(0, 100)
+    } else {
+      delete next.pinnedSessions
     }
   }
   if (next.panelStates !== undefined) {
     if (!next.panelStates || typeof next.panelStates !== 'object') delete next.panelStates
     else {
-      const views = new Set(['home', 'files', 'terminal', 'browser', 'review'])
+      const views = new Set(['home', 'files', 'terminal', 'browser', 'review', ...SIDE_PANEL_MAIN_VIEWS])
+      const mainViews = new Set<string>(SIDE_PANEL_MAIN_VIEWS)
       const panelStates: Record<string, PersistedPanelState> = {}
       for (const [key, value] of Object.entries(next.panelStates).slice(0, 100)) {
         if (!key.includes('\u0000') || !value || typeof value !== 'object') continue
@@ -214,6 +216,9 @@ export function updateSettings(patch: Partial<DesktopSettings>): DesktopSettings
         panelStates[key] = {
           open: panel.open === true,
           view: views.has(String(panel.view)) ? (panel.view as PersistedPanelState['view']) : 'home',
+          viewTabs: Array.isArray(panel.viewTabs)
+            ? [...new Set(panel.viewTabs.filter((item): item is SidePanelMainView => mainViews.has(String(item))))]
+            : [],
           filesTabOpen: panel.filesTabOpen === true,
           reviewTabOpen: panel.reviewTabOpen === true,
           browserTabOpen: panel.browserTabOpen === true,
@@ -227,8 +232,7 @@ export function updateSettings(patch: Partial<DesktopSettings>): DesktopSettings
     }
   }
   if (next.pinnedContext !== undefined) {
-    if (!Array.isArray(next.pinnedContext)) delete next.pinnedContext
-    else {
+    if (Array.isArray(next.pinnedContext)) {
       next.pinnedContext = next.pinnedContext
         .filter((item): item is PinnedContext => {
           if (!item || typeof item !== 'object') return false

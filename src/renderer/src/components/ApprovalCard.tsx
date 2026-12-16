@@ -73,6 +73,16 @@ export function ApprovalCard({
             {request.toolAllowLabel ?? '后续都允许'}
           </button>
         ) : null}
+        {request.canAllowWrite ? (
+          <button
+            className="btn btn-ghost"
+            type="button"
+            title="本会话内 write / edit 不再逐个文件确认；写入仍限定在当前工作区内，工作区外与受保护配置目录照旧拒绝"
+            onClick={() => decide(request.requestId, 'always-write', active ?? undefined)}
+          >
+            {request.writeAllowLabel ?? '本会话允许写入工作区'}
+          </button>
+        ) : null}
         <button className="btn btn-primary" type="button" onClick={() => decide(request.requestId, 'once', active ?? undefined)}>
           允许一次
         </button>

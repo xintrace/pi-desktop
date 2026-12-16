@@ -53,3 +53,17 @@ export function isLoopbackHostHeader(req: RequestLike): boolean {
 export function isTrustedLocalRequest(req: RequestLike): boolean {
   return isLocalRequest(req) && isLoopbackHostHeader(req)
 }
+
+/**
+ * 请求的源地址是不是这台电脑自己的某个网卡地址。
+ *
+ * 从浏览器里打开 `http://<本机局域网 IP>:30141` 时，对端地址是本机网卡地址而不是
+ * 127.0.0.1 —— 用户就在自己的电脑上，却会被当成远程访问。网卡地址列表由调用方传入，
+ * 因为这个模块要能脱离 Node 网络接口直接测。
+ */
+export function isOwnAddressRequest(req: RequestLike, addresses: readonly string[]): boolean {
+  const address = req.socket?.remoteAddress
+  if (!address) return false
+  const normalized = address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address
+  return addresses.includes(normalized)
+}

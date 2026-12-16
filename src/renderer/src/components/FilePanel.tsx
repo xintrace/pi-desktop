@@ -5,6 +5,12 @@ import { Icon } from './Icon'
 import { TerminalPanel } from './TerminalPanel'
 import { BrowserPanel } from './BrowserPanel'
 import { ReviewPanel } from './ReviewPanel'
+import { SessionTreePanel } from './SessionTreePanel'
+import { SubagentsPanel } from './SubagentsPanel'
+import { TasksPanel } from './TasksPanel'
+import { ArtifactsPanel } from './ArtifactsPanel'
+import { MAIN_VIEWS } from '../lib/views'
+import { SIDE_PANEL_MAIN_VIEWS, type SidePanelMainView } from '../../../shared/protocol'
 
 interface TreeMenu {
   x: number
@@ -25,8 +31,10 @@ export function FilePanel({ commandPaletteOpen = false }: FilePanelProps): React
   const panel = useAppStore((state) => state.panelState())
   const webRuntime = window.pi.runtime === 'web'
   const open = panel.open
-  // Web 版只提供文件面板，不暴露终端和内置浏览器
-  const sidePanelView = webRuntime ? 'files' : panel.view
+  // Web 版不暴露终端和内置浏览器；便签卡里的纯前端视图照常可用
+  const sidePanelView =
+    webRuntime && !SIDE_PANEL_MAIN_VIEWS.includes(panel.view as SidePanelMainView) ? 'files' : panel.view
+  const viewTabs = panel.viewTabs
   const setSidePanelView = useAppStore((state) => state.setSidePanelView)
   const filesTabOpen = panel.filesTabOpen
   const reviewTabOpen = panel.reviewTabOpen
@@ -160,6 +168,7 @@ export function FilePanel({ commandPaletteOpen = false }: FilePanelProps): React
     filesTabOpen ||
     reviewTabOpen ||
     openFiles.length > 0 ||
+    viewTabs.length > 0 ||
     (!webRuntime && (terminalTabs.length > 0 || browserTabOpen))
   const showHeader = !isHome || hasTabs
 
@@ -379,6 +388,29 @@ export function FilePanel({ commandPaletteOpen = false }: FilePanelProps): React
                 </button>
               </div>
             ))}
+            {viewTabs.map((viewId) => {
+              const meta = MAIN_VIEWS.find((item) => item.id === viewId)
+              if (!meta) return null
+              return (
+                <div key={viewId} className={`file-tab ${sidePanelView === viewId ? 'is-active' : ''}`}>
+                  <button className="file-tab-label" type="button" onClick={() => setSidePanelView(viewId)}>
+                    <Icon name={meta.icon} size={12} />
+                    {meta.label}
+                  </button>
+                  <button
+                    className="file-tab-close"
+                    type="button"
+                    title={`关闭${meta.label}标签`}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      closeSidePanelTab({ kind: 'view', view: viewId })
+                    }}
+                  >
+                    <Icon name="x" size={10} />
+                  </button>
+                </div>
+              )
+            })}
             {!webRuntime && browserTabOpen ? (
               <div className={`file-tab ${sidePanelView === 'browser' ? 'is-active' : ''}`}>
                 <button className="file-tab-label" type="button" onClick={() => setSidePanelView('browser')}>
@@ -529,6 +561,14 @@ export function FilePanel({ commandPaletteOpen = false }: FilePanelProps): React
         )
       ) : sidePanelView === 'review' ? (
         <ReviewPanel visible={open} />
+      ) : sidePanelView === 'tree' ? (
+        <SessionTreePanel />
+      ) : sidePanelView === 'subagents' ? (
+        <SubagentsPanel />
+      ) : sidePanelView === 'tasks' ? (
+        <TasksPanel />
+      ) : sidePanelView === 'artifacts' ? (
+        <ArtifactsPanel />
       ) : sidePanelView === 'browser' ? (
         <BrowserPanel
           visible={open}

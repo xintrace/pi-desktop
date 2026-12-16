@@ -121,7 +121,7 @@ export function CommandPalette({
       {
         id: 'new',
         label: '新建会话',
-        hint: '在当前或默认工作区开始新会话',
+        hint: '在当前打开的项目里开始新会话',
         icon: 'plus',
         group: '操作',
         shortcut: shortcutLabel('N'),
@@ -230,7 +230,7 @@ export function CommandPalette({
       },
       {
         id: 'artifacts',
-        label: '切换到产物',
+        label: '切换到文件变更',
         hint: '查看本会话改动文件',
         icon: 'layers',
         group: '视图',
@@ -319,6 +319,14 @@ export function CommandPalette({
           run: () => state.archiveSession(currentSession.file!)
         }
       )
+      items.push({
+        id: 'smart-rename',
+        label: '智能重命名当前会话',
+        hint: '让模型读一遍对话，自动起一个标题',
+        icon: 'sparkle',
+        group: '会话',
+        run: () => state.smartRenameSessionFile(currentSession.file!)
+      })
     }
 
     let sessionLimit = scope === 'sessions' ? 40 : MAX_GROUP_ITEMS

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 import { startI18n } from './lib/i18n'
 import { currentWorkspaceSlice, useAppStore, useWorkspace, workspaceName, type ThemeMode } from './store/app-store'
 import { ChatView } from './components/ChatView'
@@ -29,13 +29,30 @@ import { ProjectTrustBanner } from './components/ProjectTrustBanner'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { collectArtifacts } from './lib/artifacts'
 import {
-  MAIN_VIEWS,
+  MENU_VIEWS,
   PRIMARY_VIEWS,
   VIEW_SHORTCUTS,
-  groupViews,
   viewShortcutLabel,
   type MainView
 } from './lib/views'
+
+/**
+ * 侧栏父行和子行的运行态会同时出现多个 spinner，各自挂载时刻不同导致相位错位。
+ * 统一把 CSS 动画的 startTime 对齐到文档时间线起点，让所有 spinner 同步转动。
+ */
+function syncSpinners(root: ParentNode): void {
+  const spinners =
+    root instanceof Element && root.classList.contains('spinner')
+      ? [root]
+      : [...root.querySelectorAll('.spinner')]
+  for (const spinner of spinners) {
+    for (const animation of spinner.getAnimations()) {
+      if (animation instanceof CSSAnimation && animation.animationName === 'spin') {
+        animation.startTime = 0
+      }
+    }
+  }
+}
 
 const MOBILE_THEME_SEQUENCE: ThemeMode[] = ['system', 'light', 'dark']
 const MOBILE_THEME_LABELS: Record<ThemeMode, string> = {
@@ -47,6 +64,90 @@ const MOBILE_THEME_ICONS: Record<ThemeMode, string> = {
   system: 'monitor',
   light: 'sun',
   dark: 'moon'
+}
+
+function ViewMenuCard(): ReactElement {
+  const { session } = useWorkspace()
+  const filePanelOpen = useAppStore((state) => state.panelState().open)
+  const sidePanelView = useAppStore((state) => state.panelState().view)
+  const openSidePanel = useAppStore((state) => state.openSidePanel)
+  const mainView = useAppStore((state) => state.mainView)
+  const setMainView = useAppStore((state) => state.setMainView)
+  const traceRunning = useAppStore((state) =>
+    state.active ? (currentWorkspaceSlice(state)?.trace ?? []).some((item) => item.running) : false
+  )
+  const subagentRunning = useAppStore((state) =>
+    state.active
+      ? (currentWorkspaceSlice(state)?.trace ?? []).some((item) => item.kind === 'subagent' && item.running)
+      : false
+  )
+  const subagentSeen = useAppStore((state) =>
+    state.active ? (currentWorkspaceSlice(state)?.trace ?? []).some((item) => item.kind === 'subagent') : false
+  )
+  const hasPlan = useAppStore((state) => {
+    if (!state.active) return false
+    const slice = currentWorkspaceSlice(state)
+    return Boolean(slice?.plan?.plan.length || slice?.todos?.todos.length)
+  })
+  const artifactCount = useAppStore((state) =>
+    state.active ? collectArtifacts(currentWorkspaceSlice(state)?.messages ?? []).length : 0
+  )
+  // 空态降权：菜单项仍在，只是不抢注意力
+  const isEmpty = (id: MainView): boolean => {
+    if (id === 'artifacts') return artifactCount === 0
+    if (id === 'tasks') return !hasPlan
+    if (id === 'subagents') return !subagentSeen
+    return false
+  }
+  // 窄屏（手机端）右侧边栏被隐藏，对话 / 轨迹等视图仍退回主区域切换
+  const openMenuView = (view: MainView): void => {
+    if (
+      view === 'chat' ||
+      view === 'trace' ||
+      view === 'scheduled' ||
+      window.matchMedia('(max-width: 760px)').matches
+    ) {
+      setMainView(view)
+      return
+    }
+    openSidePanel(view)
+  }
+  const isMenuViewActive = (view: MainView): boolean => {
+    if (view === 'chat' || view === 'trace' || view === 'scheduled') return mainView === view
+    return filePanelOpen && sidePanelView === view
+  }
+  // 便签卡收全菜单项；宽屏时「对话 / 轨迹」已常驻在分段控件里，由 CSS 把这两行藏掉。
+  // 显隐只走一处，避免 JS 断点和 CSS 断点对不齐时某个视图在两个入口里都消失。
+  const menuViews = MENU_VIEWS.map((view) => ({
+    ...view,
+    empty: isEmpty(view.id),
+    running: view.id === 'subagents' ? subagentRunning : view.id === 'trace' ? traceRunning : false,
+    count: view.id === 'artifacts' ? artifactCount : undefined
+  }))
+
+  // 新会话还没有落盘，不显示视图便签卡；轨迹视图头部自带切换控件，便签卡会挡住它
+  if (!session || session.draft || mainView === 'trace') return <></>
+
+  return (
+    <div className="header-view-menu" role="menu">
+      {menuViews.map((view) => (
+        <button
+          key={view.id}
+          className={`${isMenuViewActive(view.id) ? 'is-active' : ''} ${view.empty ? 'is-empty' : ''}`}
+          type="button"
+          role="menuitemradio"
+          aria-checked={isMenuViewActive(view.id)}
+          data-primary={view.primary ? 'true' : undefined}
+          onClick={() => openMenuView(view.id)}
+        >
+          <Icon name={view.icon} size={14} />
+          <span className="header-view-label">{view.label}</span>
+          {view.running ? <span className="header-view-item-dot" /> : null}
+          {view.count ? <span className="header-view-count">{view.count}</span> : null}
+        </button>
+      ))}
+    </div>
+  )
 }
 
 function Header(): ReactElement {
@@ -68,63 +169,9 @@ function Header(): ReactElement {
   const traceRunning = useAppStore((state) =>
     state.active ? (currentWorkspaceSlice(state)?.trace ?? []).some((item) => item.running) : false
   )
-  const subagentRunning = useAppStore((state) =>
-    state.active
-      ? (currentWorkspaceSlice(state)?.trace ?? []).some((item) => item.kind === 'subagent' && item.running)
-      : false
-  )
-  const subagentSeen = useAppStore((state) =>
-    state.active ? (currentWorkspaceSlice(state)?.trace ?? []).some((item) => item.kind === 'subagent') : false
-  )
-  const hasPlan = useAppStore((state) => {
-    if (!state.active) return false
-    const slice = currentWorkspaceSlice(state)
-    return Boolean(slice?.plan?.plan.length || slice?.todos?.todos.length)
-  })
-  const artifactCount = useAppStore((state) =>
-    state.active ? collectArtifacts(currentWorkspaceSlice(state)?.messages ?? []).length : 0
-  )
-  const [viewMenuOpen, setViewMenuOpen] = useState(false)
-  const viewMenuRef = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    if (!viewMenuOpen) return
-    const onDown = (event: MouseEvent): void => {
-      if (viewMenuRef.current?.contains(event.target as Node)) return
-      setViewMenuOpen(false)
-    }
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setViewMenuOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [viewMenuOpen])
-
   const firstUser = messages.find((item) => item.kind === 'user')
   const fallback = firstUser && firstUser.kind === 'user' ? firstUser.text.replace(/\s+/g, ' ') : '新会话'
   const title = session?.name || (fallback.length > 42 ? `${fallback.slice(0, 42)}…` : fallback)
-  // 空态降权：菜单项仍在，只是不抢注意力
-  const isEmpty = (id: MainView): boolean => {
-    if (id === 'artifacts') return artifactCount === 0
-    if (id === 'tasks') return !hasPlan
-    if (id === 'subagents') return !subagentSeen
-    return false
-  }
-  // 菜单始终收全 7 项；宽屏时「对话 / 轨迹」已常驻在分段控件里，由 CSS 把这两行藏掉。
-  // 显隐只走一处，避免 JS 断点和 CSS 断点对不齐时某个视图在两个入口里都消失。
-  const menuSections = groupViews(MAIN_VIEWS).map((section) => ({
-    ...section,
-    views: section.views.map((view) => ({
-      ...view,
-      empty: isEmpty(view.id),
-      running: view.id === 'subagents' ? subagentRunning : view.id === 'trace' ? traceRunning : false,
-      count: view.id === 'artifacts' ? artifactCount : undefined
-    }))
-  }))
 
   return (
     <header className="main-header">
@@ -179,55 +226,6 @@ function Header(): ReactElement {
             <Icon name="globe" size={18} />
           </button>
         )}
-        {/* 低频视图：宽屏时是 / 任务 / 子代理 / 产物 / 定时任务；窄屏连对话和轨迹也在这里 */}
-        <div className="header-view" ref={viewMenuRef}>
-          <button
-            className={`icon-button header-view-button ${viewMenuOpen ? 'is-open' : ''}`}
-            data-view={mainView}
-            type="button"
-            title="切换视图"
-            aria-haspopup="menu"
-            aria-expanded={viewMenuOpen}
-            onClick={() => setViewMenuOpen((open) => !open)}
-          >
-            <Icon name="more" size={16} />
-            {subagentRunning ? (
-              <span className="header-view-dot" />
-            ) : traceRunning ? (
-              <span className="header-view-dot is-trace-only" />
-            ) : null}
-          </button>
-          {viewMenuOpen ? (
-            <div className="header-view-menu" role="menu">
-              {menuSections.map((section, index) => (
-                <div className="header-view-group" key={section.group} data-group={section.group}>
-                  {index > 0 ? <div className="header-view-sep" /> : null}
-                  <div className="header-view-legend">{section.title}</div>
-                  {section.views.map((view) => (
-                    <button
-                      key={view.id}
-                      className={`${mainView === view.id ? 'is-active' : ''} ${view.empty ? 'is-empty' : ''}`}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={mainView === view.id}
-                      data-primary={view.primary ? 'true' : undefined}
-                      onClick={() => {
-                        setMainView(view.id)
-                        setViewMenuOpen(false)
-                      }}
-                    >
-                      <Icon name={view.icon} size={14} />
-                      <span className="header-view-label">{view.label}</span>
-                      {view.running ? <span className="header-view-item-dot" /> : null}
-                      {view.count ? <span className="header-view-count">{view.count}</span> : null}
-                      {viewShortcutLabel(view) ? <kbd className="header-view-kbd">{viewShortcutLabel(view)}</kbd> : null}
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
         <button
           className={`icon-button header-side-panel-button ${filePanelOpen ? 'is-active' : ''}`}
           type="button"
@@ -317,7 +315,6 @@ export default function App(): ReactElement {
   const toggleSidebar = useAppStore((state) => state.toggleSidebar)
   const setMainView = useAppStore((state) => state.setMainView)
   const active = useAppStore((state) => state.active)
-  const recentWorkspaces = useAppStore((state) => state.recentWorkspaces)
   const initialized = useAppStore((state) => state.initialized)
   const locale = useAppStore((state) => state.locale)
   const mainView = useAppStore((state) => state.mainView)
@@ -333,6 +330,19 @@ export default function App(): ReactElement {
   }, [init])
 
   useEffect(() => startI18n(locale), [locale])
+
+  useEffect(() => {
+    syncSpinners(document)
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof Element) syncSpinners(node)
+        }
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     try {
@@ -482,6 +492,8 @@ export default function App(): ReactElement {
               ) : (
                 <ChatView />
               )}
+              {/* 常驻视图便签卡：固定在会话框右上角，不随右侧边栏开合移动 */}
+              <ViewMenuCard />
             </div>
             <FilePanel commandPaletteOpen={commandOpen} />
           </div>

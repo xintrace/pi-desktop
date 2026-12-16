@@ -23,6 +23,7 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
   const createSession = useAppStore((state) => state.createSession)
   const openSessionAndRead = useAppStore((state) => state.openSessionAndRead)
   const renameSessionFile = useAppStore((state) => state.renameSessionFile)
+  const smartRenameSessionFile = useAppStore((state) => state.smartRenameSessionFile)
   const branchSessionFromFile = useAppStore((state) => state.branchSessionFromFile)
   const archiveSession = useAppStore((state) => state.archiveSession)
   const setSessionPinned = useAppStore((state) => state.setSessionPinned)
@@ -81,6 +82,8 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
     })
   )
 
+  /** 正在用模型生成标题的会话：行里显示 spinner，避免重复点击 */
+  const renamingSessions = useAppStore((state) => state.renamingSessions)
   const activeSessionsError = useAppStore((state) =>
     state.active ? currentWorkspaceSlice(state)?.sessionsError ?? null : null
   )
@@ -266,6 +269,7 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
     const pinned = Boolean(item.file && pinnedSessions[sessionKey(item.cwd, item.file)])
     const flag = item.file && !item.draft ? sessionFlags[sessionKey(item.cwd, item.file)] : undefined
     const running = runningSessions[sessionKey(item.cwd, key)] === true
+    const renaming = Boolean(item.file && renamingSessions[sessionKey(item.cwd, item.file)])
     if (editing?.file === key) {
       return (
         <input
@@ -330,10 +334,18 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
             <Icon name="pin" size={11} />
           </span>
         ) : null}
-        {flag === 'approval' ? (
+        {/* 右侧状态列一次只放一个：等授权 > 正在运行 > 有新结果。
+            运行态用 loading 而不是呼吸点，和「有结果未读」区分得更清楚 */}
+        {renaming ? (
+          <span className="session-renaming" title="正在生成标题">
+            <span className="spinner" />
+          </span>
+        ) : flag === 'approval' ? (
           <span className="session-flag is-approval" title="正在等待授权" />
         ) : running ? (
-          <span className="session-flag is-running" title="正在运行" />
+          <span className="row-running" title="正在运行" role="img" aria-label="正在运行">
+            <span className="spinner" />
+          </span>
         ) : flag === 'unread' ? (
           <span className="session-flag is-unread" title="有新的结果" />
         ) : null}
@@ -456,8 +468,12 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
         >
           <Icon name={isExpanded ? 'folder-open' : 'folder'} size={18} />
           <span className="workspace-item-name">{scratch ? '默认工作区' : workspaceName(path)}</span>
-          {/* 提醒放到每个会话上：项目级数字对不上具体哪条会话，看着就是个错数 */}
-          {running ? <span className="workspace-pulse" title="正在运行" /> : null}
+          {/* 这行里任意一条会话在跑就在行右转起来，位置和会话行的状态列对齐 */}
+          {running ? (
+            <span className="row-running" title="正在运行" role="img" aria-label="正在运行">
+              <span className="spinner" />
+            </span>
+          ) : null}
           <div className="workspace-actions">
             <button
               className="workspace-menu"
@@ -639,6 +655,7 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
               {flatSessions.length > 0 ? (
                 flatSessions.map((item) => {
                   const running = runningSessions[sessionKey(item.cwd, item.file ?? item.id)] === true
+                  const renaming = Boolean(item.file && renamingSessions[sessionKey(item.cwd, item.file)])
                   return (
                     <div key={item.file ?? item.id} className="flat-session">
                       <button
@@ -649,7 +666,15 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
                         title={sessionTitle(item)}
                       >
                         <span className="flat-session-title">{sessionTitle(item)}</span>
-                        {running ? <span className="flat-running-dot" title="正在运行" /> : null}
+                        {renaming ? (
+                          <span className="session-renaming" title="正在生成标题">
+                            <span className="spinner" />
+                          </span>
+                        ) : running ? (
+                          <span className="row-running" title="正在运行" role="img" aria-label="正在运行">
+                            <span className="spinner" />
+                          </span>
+                        ) : null}
                       </button>
                       {item.file ? (
                         <span className="flat-session-actions">
@@ -747,6 +772,18 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
           >
             <Icon name="pencil" size={13} />
             重命名
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={Boolean(menu.file && renamingSessions[sessionKey(menuSession?.cwd ?? active ?? '', menu.file)])}
+            onClick={() => {
+              smartRenameSessionFile(menu.file)
+              setMenu(null)
+            }}
+          >
+            <Icon name="sparkle" size={13} />
+            智能重命名
           </button>
           <button
             type="button"

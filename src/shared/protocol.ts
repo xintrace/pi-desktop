@@ -812,9 +812,10 @@ export type UiItem = UserItem | AssistantItem | ToolItem | TurnItem | NoticeItem
  * - once：只放行这一次
  * - always：按收窄后的范围放行（命令前缀 / 单文件 / 相同参数）
  * - always-tool：本会话内该工具的后续调用全部放行
+ * - always-write：本会话内所有文件写入都放行（仍限定在工作区内）
  * - deny：拒绝
  */
-export type ApprovalDecision = 'once' | 'always' | 'always-tool' | 'deny'
+export type ApprovalDecision = 'once' | 'always' | 'always-tool' | 'always-write' | 'deny'
 
 export interface ApprovalRequest {
   requestId: string
@@ -829,6 +830,10 @@ export interface ApprovalRequest {
   canAllowTool?: boolean
   /** 整类放行按钮的文案 */
   toolAllowLabel?: string
+  /** 该请求能否升级成「本会话内文件写入都不再询问」 */
+  canAllowWrite?: boolean
+  /** 文件写入放行按钮的文案 */
+  writeAllowLabel?: string
   at: number
 }
 
@@ -999,6 +1004,8 @@ export type HostCommand =
   | { type: 'reload-session' }
   | { type: 'branch-session'; entryId?: string; file?: string }
   | { type: 'rename-session-file'; file: string; name: string }
+  /** 让模型读一遍会话内容，自动起一个标题；结果走 smart-rename 事件 */
+  | { type: 'smart-rename-session'; file: string }
   | { type: 'archive-session'; file: string }
   | { type: 'delete-session'; file: string }
   | { type: 'list-archived' }
@@ -1113,6 +1120,14 @@ export type HostEvent =
       trusted: boolean
     }
   | { type: 'auth-flow'; flow: AuthFlowInfo }
+  | {
+      /** 智能重命名的结果：成功带 name，失败带 error，两者都没有表示没有活会话 */
+      type: 'smart-rename'
+      file: string
+      ok: boolean
+      name?: string
+      error?: string
+    }
   | {
       type: 'share-result'
       ok: boolean
@@ -1364,10 +1379,19 @@ export interface NotifyTarget {
   sessionFile: string | null
 }
 
+/** 右侧边栏承载的便签卡视图：会话树 / 子代理 / 任务 / 文件变更 */
+export type SidePanelMainView = 'tree' | 'subagents' | 'tasks' | 'artifacts'
+
+export const SIDE_PANEL_MAIN_VIEWS: SidePanelMainView[] = ['tree', 'subagents', 'tasks', 'artifacts']
+
+export type SidePanelView = 'home' | 'files' | 'terminal' | 'browser' | 'review' | SidePanelMainView
+
 /** 侧栏面板持久化到设置里的最小状态 */
 export interface PersistedPanelState {
   open: boolean
-  view: 'home' | 'files' | 'terminal' | 'browser' | 'review'
+  view: SidePanelView
+  /** 已打开的便签卡视图标签 */
+  viewTabs: SidePanelMainView[]
   filesTabOpen: boolean
   reviewTabOpen: boolean
   browserTabOpen: boolean
@@ -1457,10 +1481,12 @@ export interface DesktopSettings {
   workspace: string | null
   recentWorkspaces: string[]
   /**
-   * 新建会话的默认落点：
-   * - `'scratch'`：内置草稿目录（不属于任何项目）
-   * - 绝对路径：指定项目
-   * - `null` / 缺省：跟随当前项目
+   * 新建会话的落点：
+   * - `'scratch'`：内置默认工作区（不属于任何项目），切换到它时会记住
+   * - `null` / 缺省：跟随当前打开的项目（默认，也是切换项目后的取值）
+   *
+   * 不再接受项目绝对路径：那会把「无论切到哪都开回这个目录」写死，
+   * 表现为「切了项目、新建的会话却没跟过去」。旧设置里的路径会被读成 `null`。
    */
   defaultWorkspace?: string | null
   theme: 'light' | 'dark' | 'system'

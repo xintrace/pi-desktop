@@ -40,9 +40,10 @@ html[data-runtime='web'][data-theme='light'] {
   --label-2: #515c6b;
   --label-3: #5e6673;
   --label-4: #6f7782;
-  --accent: #245bce;
-  --accent-hover: #1d4ed8;
-  --accent-soft: #edf2fd;
+  /* 浅色主题和桌面端一致：选中条、状态点、链接、按钮都用黑白，不再用蓝色 */
+  --accent: #1a1a1a;
+  --accent-hover: #303030;
+  --accent-soft: #efefef;
   --plan-accent: var(--accent);
   --plan-accent-soft: var(--accent-soft);
   --user-bg: #f7f8fa;
@@ -327,7 +328,6 @@ html[data-runtime='web'] .header-path {
   line-height: 1.2;
 }
 
-html[data-runtime='web'] .header-view-menu,
 html[data-runtime='web'] .session-menu,
 html[data-runtime='web'] .popover,
 html[data-runtime='web'] .status-panel {
@@ -336,7 +336,7 @@ html[data-runtime='web'] .status-panel {
   box-shadow: var(--shadow-pop);
 }
 
-/* Conversation: wider reading column, quieter cards, pi-web's blue accent. */
+/* Conversation: wider reading column, quieter cards, neutral black accent. */
 html[data-runtime='web'] .chat-column {
   max-width: var(--chat-max-width);
   padding: 26px 24px 16px;

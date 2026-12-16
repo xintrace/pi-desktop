@@ -64,17 +64,26 @@ const PERMISSION_LABELS: Record<PermissionMode, string> = {
 }
 
 const PERMISSION_HINTS: Record<PermissionMode, string> = {
-  ask: '每次敏感操作前都先问你',
-  auto: 'AI 先审一遍，拿不准再问你',
-  full: 'Shell 不再询问；文件工具仍限制在工作区'
+  ask: '命令与写文件都先问你，逐次确认',
+  auto: 'AI 先审一遍，低风险直接放行，拿不准再问你',
+  full: '不再询问也不再拦截命令；文件工具仍限在工作区'
 }
 
 const PERMISSION_ORDER: PermissionMode[] = ['ask', 'auto', 'full']
 
+/**
+ * 三档用同一套「防护强度」隐喻：盾牌 → 检查过的盾牌 → 打开的锁。
+ * 比问号/对勾/警告更成体系，扫一眼就知道自己在往哪个方向调。
+ */
 const PERMISSION_ICONS: Record<PermissionMode, string> = {
-  ask: 'question',
-  auto: 'check-circle',
-  full: 'alert'
+  ask: 'shield',
+  auto: 'shield-check',
+  full: 'lock-open'
+}
+
+/** 只有完全权限需要额外提醒：它同时关掉了审批和命令拦截 */
+const PERMISSION_TAGS: Partial<Record<PermissionMode, string>> = {
+  full: '高风险'
 }
 
 function useOutsideClose(onClose: () => void) {
@@ -247,25 +256,47 @@ function PermissionMenu(): ReactElement {
           <Icon name="chevron-down" size={11} />
         </button>
         {open ? (
-          <div className="popover permission-popover">
-            <div className="popover-group">权限</div>
-            {PERMISSION_ORDER.map((mode) => (
-              <button
-                key={mode}
-                className={`permission-item ${mode === permission ? 'is-active' : ''}`}
-                type="button"
-                onClick={() => pick(mode)}
-              >
-                <span className="permission-item-icon">
-                  <Icon name={PERMISSION_ICONS[mode]} size={14} />
-                </span>
-                <span className="permission-item-main">
-                  <span className="permission-item-name">{PERMISSION_LABELS[mode]}</span>
-                  <span className="permission-item-hint">{PERMISSION_HINTS[mode]}</span>
-                </span>
-                {mode === permission ? <Icon name="check" size={13} /> : null}
-              </button>
-            ))}
+          <div className="popover permission-popover" role="dialog" aria-label="工具权限">
+            <div className="permission-head">
+              <span className="permission-head-icon">
+                <Icon name="sliders" size={14} />
+              </span>
+              <span className="permission-head-main">
+                <span className="permission-head-title">工具权限</span>
+                <span className="permission-head-hint">只对当前会话生效</span>
+              </span>
+            </div>
+            <div className="permission-list" role="radiogroup" aria-label="选择工具权限">
+              {PERMISSION_ORDER.map((mode) => {
+                const active = mode === permission
+                const tag = PERMISSION_TAGS[mode]
+                return (
+                  <button
+                    key={mode}
+                    className={`permission-item is-${mode} ${active ? 'is-active' : ''}`}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => pick(mode)}
+                  >
+                    <span className="permission-item-icon">
+                      <Icon name={PERMISSION_ICONS[mode]} size={14} />
+                    </span>
+                    <span className="permission-item-main">
+                      <span className="permission-item-title">
+                        <span className="permission-item-name">{PERMISSION_LABELS[mode]}</span>
+                        {tag ? <span className="permission-item-tag">{tag}</span> : null}
+                      </span>
+                      <span className="permission-item-hint">{PERMISSION_HINTS[mode]}</span>
+                    </span>
+                    <span className={`permission-item-check ${active ? 'is-on' : ''}`} aria-hidden="true">
+                      {active ? <Icon name="check" size={11} /> : null}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            <div className="permission-foot">选择按会话保存，新会话从「请求审批」开始</div>
           </div>
         ) : null}
       </div>
@@ -282,7 +313,9 @@ function PermissionMenu(): ReactElement {
               <Icon name="alert" size={15} /> 开启完全权限？
             </div>
             <div className="confirm-body permission-risk">
-              <p>开启后，Shell 命令不再询问你；文件工具仍限制在当前工作区，且不能写入受保护的配置目录。</p>
+              <p>
+                开启后，Shell 命令既不再询问你，也不再被硬拦截（rm -rf /、sudo 之类同样放行）；文件工具仍限制在当前工作区，且不能写入受保护的配置目录。
+              </p>
               <ul>
                 <li>通过终端命令读取、修改或删除本机任意位置的文件</li>
                 <li>执行终端命令、安装软件、更改系统设置</li>

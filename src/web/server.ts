@@ -54,8 +54,9 @@ import {
   stopScheduledTasks,
   updateScheduledTask
 } from '../main/scheduled-tasks'
-import { httpUrl } from './addresses'
-import { isTrustedLocalRequest } from './local-access'
+import { httpUrl, ownAddresses } from './addresses'
+import { isOwnAddressRequest, isTrustedLocalRequest } from './local-access'
+import { insideAnyRoot } from './path-boundary'
 
 const execFileAsync = promisify(execFile)
 const MAX_BODY_BYTES = 32 * 1024 * 1024
@@ -281,7 +282,7 @@ function loginPage(error?: string): string {
     p { margin: 0 0 22px; color: #5e6673; line-height: 1.55; }
     label { display: block; margin-bottom: 8px; color: #515c6b; font-size: 13px; }
     input { width: 100%; height: 44px; padding: 0 12px; border: 1px solid #d9d9d9; border-radius: 11px; background: #fff; color: inherit; font: inherit; }
-    button { width: 100%; height: 44px; margin-top: 12px; border: 0; border-radius: 11px; background: #245bce; color: #fff; font: inherit; font-weight: 650; }
+    button { width: 100%; height: 44px; margin-top: 12px; border: 0; border-radius: 11px; background: #1a1a1a; color: #fff; font: inherit; font-weight: 650; }
     .error { margin: 12px 0 0; color: #b71c1c; font-size: 13px; }
     @media (prefers-color-scheme: dark) {
       body { background: #1a1a1a; color: #e8e8e8; }
@@ -578,7 +579,6 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
   }
 
   const insideAllowedRoot = (candidate: string): boolean => {
-    const absolute = resolve(candidate)
     const roots = [
       ...manager.runningWorkspaces(),
       ...getSettings().recentWorkspaces,
@@ -589,10 +589,25 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
       join(homedir(), '.pi'),
       dataDir
     ].filter((item): item is string => typeof item === 'string' && item !== 'scratch')
-    return roots.some((root) => {
-      const base = resolve(root)
-      return absolute === base || absolute.startsWith(base.endsWith(sep) ? base : base + sep)
-    })
+    return insideAnyRoot(candidate, roots)
+  }
+
+  /**
+   * 本机请求不受根目录限制，远程请求仍然只能访问允许的根。
+   *
+   * 会话里的路径经常指向工作区之外（`~/.agents/skills`、同机另一个项目、`~/.pi` 配置），
+   * 桌面端点这些链接时从来不问范围；Web 端如果一律按工作区拦截，同一个链接在桌面端
+   * 能开、在浏览器里却是「路径不在允许范围内」。能连到本机端口的人本来就能直接读这台
+   * 电脑上的文件，这层限制对他们是纯粹的误伤，所以只留给无法确认为本机的请求。
+   *
+   * 从浏览器打开 `http://<本机局域网 IP>:30141` 时对端不是回环地址，因此还要认下本机
+   * 自己的网卡地址，否则「在自己电脑上用另一个地址打开」会退化成远程受限。
+   */
+  const readablePath = (candidate: string, req: IncomingMessage): boolean => {
+    if (!candidate) return false
+    if (isTrustedLocalRequest(req)) return true
+    // 每次现算网卡地址：换了网络（插网线、切 Wi-Fi）之后不该还按旧地址表判断
+    return isOwnAddressRequest(req, ownAddresses()) || insideAllowedRoot(candidate)
   }
 
   const previewSecret = randomBytes(32)
@@ -648,7 +663,8 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
   const servePreview = (resource: string, req: IncomingMessage, res: ServerResponse): void => {
     const [token, ...rest] = resource.split('/').filter(Boolean)
     const root = token ? readPreviewRoot(decodeURIComponent(token)) : null
-    if (!root || !insideAllowedRoot(root)) {
+    // 令牌本身来自一次已鉴权的请求，这里按同一条「本机放行、远程收敛」的口径复核
+    if (!root || !readablePath(root, req)) {
       sendJson(res, 403, { error: '预览链接已失效，请重新打开文件' })
       return
     }
@@ -659,9 +675,9 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
       sendJson(res, 400, { error: 'bad path' })
       return
     }
-    // 相对资源以 HTML 所在目录为基准，`../` 允许但必须仍在允许的工作区内
+    // 相对资源以 HTML 所在目录为基准，`../` 允许，但必须仍在这条请求能读的范围内
     let candidate = resolve(root, relative || 'index.html')
-    if (!insideAllowedRoot(candidate)) {
+    if (!readablePath(candidate, req)) {
       sendJson(res, 403, { error: 'forbidden' })
       return
     }
@@ -1054,7 +1070,7 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
         sendJson(res, 400, { error: `找不到文件：${candidate || String(input.path ?? '')}` })
         return
       }
-      if (!insideAllowedRoot(candidate)) {
+      if (!readablePath(candidate, req)) {
         sendJson(res, 403, { error: '路径不在允许范围内' })
         return
       }
@@ -1079,7 +1095,7 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
         sendJson(res, 404, { error: '文件不存在' })
         return
       }
-      if (!insideAllowedRoot(candidate)) {
+      if (!readablePath(candidate, req)) {
         sendJson(res, 403, { error: '路径不在允许范围内' })
         return
       }
@@ -1113,7 +1129,7 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
         sendJson(res, 404, { error: '文件不存在' })
         return
       }
-      if (!insideAllowedRoot(candidate)) {
+      if (!readablePath(candidate, req)) {
         sendJson(res, 403, { error: '路径不在允许范围内' })
         return
       }
@@ -1144,7 +1160,7 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
         sendJson(res, 400, { error: `找不到文件：${candidate || String(input.path ?? '')}` })
         return
       }
-      if (!insideAllowedRoot(candidate)) {
+      if (!readablePath(candidate, req)) {
         sendJson(res, 403, { error: '路径不在允许范围内' })
         return
       }
@@ -1161,7 +1177,7 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
       sendJson(
         res,
         200,
-        paths.filter((item) => isAbsolute(item) && insideAllowedRoot(item)).map(readRefFile)
+        paths.filter((item) => isAbsolute(item) && readablePath(item, req)).map(readRefFile)
       )
       return
     }

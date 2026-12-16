@@ -3,7 +3,7 @@
  *
  * 顶栏按频率分两档：
  * - `primary` 常驻成顶栏的分段控件（宽屏时），高频且随时要切；
- * - 其余收进「⋯」菜单，按会话 / 运行 / 产出分组。
+ * - 其余收进右上角常驻便签卡，按会话 / 运行 / 产出分组；定时任务只在快捷键与命令面板里。
  *
  * 快捷键沿用已有的 ⌘⇧1–4，只往后补 5、6，不重排，
  * 避免把用惯 ⌘⇧3 打开子代理的人送错页面。
@@ -23,6 +23,8 @@ export interface MainViewEntry {
   group: MainViewGroup
   /** ⌘⇧n 的末位；没有快捷键的视图不写 */
   shortcutDigit?: number
+  /** 是否列进顶栏常驻便签卡；定时任务只在快捷键与命令面板里出现 */
+  inMenu?: boolean
 }
 
 export interface MainViewSection {
@@ -43,11 +45,22 @@ export const MAIN_VIEWS: MainViewEntry[] = [
   { id: 'tree', label: '会话树', icon: 'git-branch', primary: false, group: 'conversation' },
   { id: 'subagents', label: '子代理', icon: 'users', primary: false, group: 'run', shortcutDigit: 3 },
   { id: 'tasks', label: '任务', icon: 'list', primary: false, group: 'run', shortcutDigit: 5 },
-  { id: 'artifacts', label: '产物', icon: 'layers', primary: false, group: 'output', shortcutDigit: 4 },
-  { id: 'scheduled', label: '定时任务', icon: 'clock', primary: false, group: 'output', shortcutDigit: 6 }
+  { id: 'artifacts', label: '文件变更', icon: 'layers', primary: false, group: 'output', shortcutDigit: 4 },
+  {
+    id: 'scheduled',
+    label: '定时任务',
+    icon: 'clock',
+    primary: false,
+    group: 'output',
+    shortcutDigit: 6,
+    inMenu: false
+  }
 ]
 
 export const PRIMARY_VIEWS = MAIN_VIEWS.filter((view) => view.primary)
+
+/** 便签卡里列出的视图：定时任务只在快捷键和命令面板里出现 */
+export const MENU_VIEWS = MAIN_VIEWS.filter((view) => view.inMenu !== false)
 
 /** 按分组切段，空组自动不出现 */
 export function groupViews(views: MainViewEntry[]): MainViewSection[] {

@@ -16,7 +16,9 @@ import {
   type ChannelPlan
 } from '../lib/session-channel'
 import { isHtmlPreviewPath, openWebHtmlPreview } from '../lib/web-preview'
+import { normalizeLanding, reconcileLanding, resolveLanding } from '../../../shared/session-landing'
 import { planRefFiles } from '../lib/refs'
+import { SIDE_PANEL_MAIN_VIEWS } from '../../../shared/protocol'
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -45,6 +47,8 @@ import type {
   SessionMeta,
   SessionTreeEntryInfo,
   SettingsSnapshot,
+  SidePanelMainView,
+  SidePanelView,
   ThinkingLevel,
   ToolItem,
   ToolTraceEvent,
@@ -55,7 +59,6 @@ import type {
   UsageInfo,
   WorkspaceFile
 } from '../../../shared/protocol'
-import { SCRATCH_WORKSPACE } from '../../../shared/protocol'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 
@@ -126,6 +129,7 @@ export type SidePanelTabTarget =
   | { kind: 'file'; path: string }
   | { kind: 'terminal'; id: string }
   | { kind: 'browser' }
+  | { kind: 'view'; view: SidePanelMainView }
 
 export interface SidePanelTerminalTab {
   id: string
@@ -139,7 +143,9 @@ export interface SidePanelTerminalTab {
 /** 单个会话的右侧边栏状态：每个会话各自打开自己的文件/终端标签 */
 export interface SidePanelState {
   open: boolean
-  view: 'home' | 'files' | 'terminal' | 'browser' | 'review'
+  view: SidePanelView
+  /** 已打开的便签卡视图标签 */
+  viewTabs: SidePanelMainView[]
   filesTabOpen: boolean
   reviewTabOpen: boolean
   browserTabOpen: boolean
@@ -152,9 +158,13 @@ export interface SidePanelState {
 export const panelKeyOf = (workspace: string, id: string | null | undefined): string =>
   `${workspace}\u0000${id ?? '#new'}`
 
+/** 智能重命名的客户端兜底超时：比宿主的 20s 请求超时再宽一点 */
+const SMART_RENAME_CLIENT_TIMEOUT_MS = 30_000
+
 const EMPTY_PANEL: SidePanelState = {
   open: false,
   view: 'home',
+  viewTabs: [],
   filesTabOpen: false,
   reviewTabOpen: false,
   browserTabOpen: false,
@@ -175,6 +185,7 @@ function persistPanelStates(panels: Record<string, SidePanelState>): void {
           {
             open: panel.open,
             view: panel.view,
+            viewTabs: panel.viewTabs,
             filesTabOpen: panel.filesTabOpen,
             reviewTabOpen: panel.reviewTabOpen,
             browserTabOpen: panel.browserTabOpen,
@@ -348,8 +359,13 @@ export interface AppState {
   pendingApprovalSessions: Record<string, true>
   /** 置顶会话，键为 `${workspace}\u0000${file}` */
   pinnedSessions: Record<string, true>
+  /** 正在用模型生成标题的会话，键同上；用来在侧栏显示加载态 */
+  renamingSessions: Record<string, true>
   recentWorkspaces: string[]
-  /** 新建会话的默认落点；'scratch' 表示内置草稿目录，null 表示跟随当前项目 */
+  /**
+   * 新建会话的落点：`'scratch'` 表示内置默认工作区，`null` 表示跟随当前项目。
+   * 切换项目时会被改写成 `null`（落点跟着项目走），不会再钉住某个老目录。
+   */
   defaultWorkspace: string | null
   /** 内置草稿目录的真实路径（由主进程提供），不属于任何项目 */
   scratchWorkspace: string | null
@@ -457,8 +473,6 @@ export interface AppState {
   openNewSession: () => Promise<void>
   createSession: (input: { workspace: string; notes?: string[] }) => Promise<void>
   setSessionTarget: (patch: Partial<SessionTarget>) => void
-  /** 设置新建会话的默认项目（null 表示跟随当前项目） */
-  setDefaultWorkspace: (workspace: string | null) => void
   /** 按当前选择创建/切换会话，返回是否成功 */
   applySessionTarget: () => Promise<boolean>
   /** 打开会话；当前工作区正在运行时返回 false */
@@ -488,6 +502,8 @@ export interface AppState {
   setPermission: (mode: PermissionMode) => void
   renameSession: (name: string) => void
   renameSessionFile: (file: string, name: string) => void
+  /** 让宿主用模型给这个会话起标题；过程中 renamingSessions 标出加载态 */
+  smartRenameSessionFile: (file: string) => void
   branchSessionFromFile: (file: string) => void
   archiveSession: (file: string) => void
   undoArchive: () => void
@@ -582,9 +598,9 @@ export interface AppState {
   listDir: (path?: string) => void
   toggleFilePanel: () => void
   toggleTerminal: () => void
-  openSidePanel: (view?: 'home' | 'files' | 'terminal' | 'browser' | 'review') => void
+  openSidePanel: (view?: SidePanelView) => void
   closeSidePanel: () => void
-  setSidePanelView: (view: 'home' | 'files' | 'terminal' | 'browser' | 'review') => void
+  setSidePanelView: (view: SidePanelView) => void
   closeSidePanelTab: (tab: SidePanelTabTarget) => void
   openTerminalTab: () => void
   /** 打开右侧内置浏览器；传 url 时直接导航 */
@@ -938,10 +954,6 @@ export const useAppStore = create<AppState>((set, get) => {
     return channel ? (get().slices[channel] ?? null) : null
   }
 
-  /** 通道 -> 工作区；事件只带通道时用它把状态放回正确的工作区视图 */
-  const workspaceOfChannel = (channel: string): string =>
-    get().slices[channel]?.workspace ?? get().active ?? channel
-
   const patchSlice = (channel: string, patch: Partial<WsSlice>): void => {
     set((state) => {
       const current = state.slices[channel] ?? emptySlice(null, state.active ?? channel)
@@ -1247,8 +1259,9 @@ export const useAppStore = create<AppState>((set, get) => {
     workspace: string,
     text: string,
     refs: ComposerRef[],
-    options?: { behavior?: 'steer' }
+    options?: { behavior?: 'steer'; channel?: string }
   ): void => {
+    const channel = options?.channel ?? currentChannelFor()
     const { payload, displayText } = buildPrompt(text, refs)
     const userItem = {
       kind: 'user' as const,
@@ -1257,7 +1270,7 @@ export const useAppStore = create<AppState>((set, get) => {
       at: Date.now(),
       ...(refs.length > 0 ? { refs } : {})
     }
-    updateSlice(currentChannelFor(), (s) => ({
+    updateSlice(channel, (s) => ({
       messages: [...s.messages, userItem],
       errorText: null,
       traceTurn: s.traceTurn + 1,
@@ -1271,21 +1284,21 @@ export const useAppStore = create<AppState>((set, get) => {
       })
     }))
     // 新会话在首条消息发出前只是草稿，不进侧栏；发出后再显示并置顶
-    const activeSession = currentSlice()?.session
+    const activeSession = get().slices[channel]?.session
     if (activeSession?.draft) {
       const now = Date.now()
-      set((state) => ({
+      set(() => ({
         allSessions: mergeSessionMeta(get().allSessions, {
           ...activeSession,
           created: activeSession.created ?? now,
           modified: now,
-          messageCount: currentSlice()?.messages.length ?? 1
+          messageCount: get().slices[channel]?.messages.length ?? 1
         })
       }))
     } else {
       // 刚发过言的会话排到最前面：列表按 modified 倒序，先把本地时间顶上去，
       // 等这一轮跑完宿主返回真实时间再覆盖
-      bumpSessionActivity(workspace)
+      bumpSessionActivity(channel)
     }
     // 必须带上通道：不带就会落到主通道，把消息发到这个项目的另一个会话里
     window.pi.send(
@@ -1295,13 +1308,13 @@ export const useAppStore = create<AppState>((set, get) => {
         ...payload,
         ...(options?.behavior ? { behavior: options.behavior } : {})
       },
-      currentChannelFor()
+      channel
     )
   }
 
-  /** 把某个工作区当前会话的修改时间更新为现在，让侧栏立即置顶 */
-  const bumpSessionActivity = (workspace: string): void => {
-    const slice = currentSlice()
+  /** 把指定会话的修改时间更新为现在，让侧栏立即置顶 */
+  const bumpSessionActivity = (channel = currentChannelFor()): void => {
+    const slice = get().slices[channel]
     const key = slice?.session?.file ?? slice?.session?.id
     if (!key) return
     set((state) => ({
@@ -1806,6 +1819,8 @@ export const useAppStore = create<AppState>((set, get) => {
                 alwaysLabel: event.alwaysLabel,
                 canAllowTool: event.canAllowTool,
                 toolAllowLabel: event.toolAllowLabel,
+                canAllowWrite: event.canAllowWrite,
+                writeAllowLabel: event.writeAllowLabel,
                 at: Date.now()
               }
             ]
@@ -1889,11 +1904,13 @@ export const useAppStore = create<AppState>((set, get) => {
             const label =
               event.decision === 'deny'
                 ? '已拒绝'
-                : event.decision === 'always-tool'
-                  ? '本会话后续都允许'
-                  : event.decision === 'always'
-                    ? '本会话始终允许'
-                    : '已允许一次'
+                : event.decision === 'always-write'
+                  ? '本会话写入工作区放行'
+                  : event.decision === 'always-tool'
+                    ? '本会话后续都允许'
+                    : event.decision === 'always'
+                      ? '本会话始终允许'
+                      : '已允许一次'
             updateSlice(channel, (s) => ({
               messages: s.messages.map((item) =>
                 item.kind === 'tool' && item.toolCallId === pending.toolCallId
@@ -2013,7 +2030,7 @@ export const useAppStore = create<AppState>((set, get) => {
               updateSlice(channel, (s) => ({
                 queuedPrompts: s.queuedPrompts.filter((item) => item.id !== next.id)
               }))
-              dispatchPrompt(workspace, next.text, next.refs)
+              dispatchPrompt(workspace, next.text, next.refs, { channel })
             }
           }
           // 一轮结束后刷新会话列表，让新会话立刻出现在侧栏
@@ -2076,6 +2093,24 @@ export const useAppStore = create<AppState>((set, get) => {
         case 'share-result':
           set({ shareResult: event })
           break
+        case 'smart-rename': {
+          // 会话可能不属于当前项目（侧栏「最近」里改名），以会话自己的 cwd 为准
+          const target = get().allSessions.find((item) => item.file === event.file)
+          const key = sessionKey(target?.cwd ?? workspace, event.file)
+          set((state) => {
+            if (!state.renamingSessions[key]) return {}
+            const next = { ...state.renamingSessions }
+            delete next[key]
+            return { renamingSessions: next }
+          })
+          if (!event.ok) {
+            get().showToast(
+              event.error || (get().locale === 'en' ? 'Smart rename failed' : '智能重命名失败'),
+              'error'
+            )
+          }
+          break
+        }
         case 'composer-text':
           if (workspace === get().active) set({ composerDraft: event.text })
           break
@@ -2282,6 +2317,7 @@ export const useAppStore = create<AppState>((set, get) => {
     unreadSessions: {},
     pendingApprovalSessions: {},
     pinnedSessions: {},
+    renamingSessions: {},
     recentWorkspaces: [],
     defaultWorkspace: null,
     scratchWorkspace: null,
@@ -2408,7 +2444,9 @@ export const useAppStore = create<AppState>((set, get) => {
         // 模式已从界面移除，统一固定使用「自动」
         currentModeId: 'auto',
         recentWorkspaces: settings.recentWorkspaces,
-        defaultWorkspace: settings.defaultWorkspace ?? null,
+        // 落点必须指向启动时真正打开的项目：旧设置里可能钉在别的目录上，
+        // 直接沿用会让用户切过去以后新建的会话仍旧开在旧目录。
+        defaultWorkspace: reconcileLanding(settings.defaultWorkspace, scratch || null, workspace),
         scratchWorkspace: scratch || null,
         active: workspace,
         initialized: true,
@@ -2416,6 +2454,7 @@ export const useAppStore = create<AppState>((set, get) => {
         // 不清掉就会出现「角标有数、点进去却什么都没有」
         unreadSessions: {},
         pendingApprovalSessions: {},
+        renamingSessions: {},
         panels: settings.panelStates
           ? Object.fromEntries(
               Object.entries(settings.panelStates).map(([key, panel]) => [
@@ -2424,6 +2463,7 @@ export const useAppStore = create<AppState>((set, get) => {
                   ...panel,
                   // 终端进程不会跨启动恢复，回到文件视图避免打开一个空终端
                   view: panel.view === 'terminal' ? (panel.openFiles.length ? 'files' : 'home') : panel.view,
+                  viewTabs: panel.viewTabs ?? [],
                   activeTerminalId: null
                 }
               ])
@@ -2492,10 +2532,21 @@ export const useAppStore = create<AppState>((set, get) => {
         : current.recentWorkspaces.includes(workspace)
           ? current.recentWorkspaces
           : [...current.recentWorkspaces, workspace].slice(-12)
-      await window.pi.updateSettings({ workspace, ...(isScratch ? {} : { recentWorkspaces: recent }) })
+      // 切项目同时把「新建会话的落点」搬过来：落点还钉在上一个项目（或默认
+      // 工作区）上时，切过去新建会话又跳回去，看着就像切换没生效。
+      const landing = normalizeLanding(workspace, current.scratchWorkspace)
+      await window.pi.updateSettings({
+        workspace,
+        ...(isScratch ? {} : { recentWorkspaces: recent }),
+        ...(landing !== current.defaultWorkspace ? { defaultWorkspace: landing } : {})
+      })
       // await 期间用户可能又点了别的项目：这次切换已过期，直接放弃
       if (seq !== switchSeq) return
-      set({ active: workspace, recentWorkspaces: recent })
+      set({
+        active: workspace,
+        recentWorkspaces: recent,
+        ...(landing !== get().defaultWorkspace ? { defaultWorkspace: landing } : {})
+      })
       const slice = currentSlice()
       if (!slice?.booted) {
         patchSlice(currentChannelFor(), { sessionsLoading: true })
@@ -2599,11 +2650,6 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ sessionTarget: { ...get().sessionTarget, ...patch } })
     },
 
-    setDefaultWorkspace(workspace) {
-      set({ defaultWorkspace: workspace })
-      void window.pi.updateSettings({ defaultWorkspace: workspace })
-    },
-
 
     /**
      * 按输入框上方的选择创建会话：
@@ -2613,8 +2659,8 @@ export const useAppStore = create<AppState>((set, get) => {
      */
     async applySessionTarget() {
       const { sessionTarget, defaultWorkspace } = get()
-      // 落点：设置里的默认工作区优先，没设就跟随当前项目
-      const workspace = resolveWorkspace(defaultWorkspace, get().scratchWorkspace, get().active)
+      // 落点：切项目时已搬到当前项目；只有默认工作区会被单独钉住
+      const workspace = resolveLanding(defaultWorkspace, get().scratchWorkspace, get().active)
       if (!workspace) return false
       // 默认工作区不属于任何项目，没有分支/工作树概念
       const isScratch = workspace === get().scratchWorkspace
@@ -3171,6 +3217,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (panel.view === 'files' && get().treeEntries[''] === undefined) {
         get().loadTree('')
       }
+      if (panel.view === 'tree') get().loadSessionTree()
     },
 
     toggleTerminal() {
@@ -3185,6 +3232,14 @@ export const useAppStore = create<AppState>((set, get) => {
 
     openSidePanel(view = 'home') {
       if (isMobileWeb()) return
+      if (SIDE_PANEL_MAIN_VIEWS.includes(view as SidePanelMainView)) {
+        const panelView = view as SidePanelMainView
+        const panel = get().panelState()
+        const viewTabs = panel.viewTabs.includes(panelView) ? panel.viewTabs : [...panel.viewTabs, panelView]
+        get().updatePanel({ open: true, view: panelView, viewTabs })
+        if (panelView === 'tree') get().loadSessionTree()
+        return
+      }
       if (isWebRuntime()) {
         get().updatePanel({ open: true, view: 'files', filesTabOpen: true, activeFile: null })
         if (get().treeEntries[''] === undefined) get().loadTree('')
@@ -3288,6 +3343,7 @@ export const useAppStore = create<AppState>((set, get) => {
         return
       }
       const activeFile = panel.openFiles[0] ?? null
+      const lastView = panel.viewTabs[panel.viewTabs.length - 1]
       const view =
         activeFile || panel.filesTabOpen
           ? 'files'
@@ -3295,7 +3351,7 @@ export const useAppStore = create<AppState>((set, get) => {
             ? 'review'
             : panel.browserTabOpen
               ? 'browser'
-              : 'home'
+              : (lastView ?? 'home')
       state.updatePanelFor(tab.owner, { activeTerminalId: null, activeFile, view })
     },
 
@@ -3308,12 +3364,14 @@ export const useAppStore = create<AppState>((set, get) => {
         ...(panel.reviewTabOpen ? [{ kind: 'review' as const }] : []),
         ...panel.openFiles.map((path) => ({ kind: 'file' as const, path })),
         ...state.sessionTerminalTabs().map((item) => ({ kind: 'terminal' as const, id: item.id })),
-        ...(panel.browserTabOpen ? [{ kind: 'browser' as const }] : [])
+        ...(panel.browserTabOpen ? [{ kind: 'browser' as const }] : []),
+        ...panel.viewTabs.map((view) => ({ kind: 'view' as const, view }))
       ]
       const index = tabs.findIndex((item) => {
         if (item.kind !== tab.kind) return false
         if (item.kind === 'file' && tab.kind === 'file') return item.path === tab.path
         if (item.kind === 'terminal' && tab.kind === 'terminal') return item.id === tab.id
+        if (item.kind === 'view' && tab.kind === 'view') return item.view === tab.view
         return true
       })
       if (index < 0) return
@@ -3323,6 +3381,7 @@ export const useAppStore = create<AppState>((set, get) => {
         if (tab.kind === 'review') return panel.view === 'review'
         if (tab.kind === 'file') return panel.view === 'files' && panel.activeFile === tab.path
         if (tab.kind === 'terminal') return panel.view === 'terminal' && panel.activeTerminalId === tab.id
+        if (tab.kind === 'view') return panel.view === tab.view
         return panel.view === 'browser'
       })()
 
@@ -3341,6 +3400,8 @@ export const useAppStore = create<AppState>((set, get) => {
       if (tab.kind === 'review') reviewTabOpen = false
       let browserTabOpen = panel.browserTabOpen
       if (tab.kind === 'browser') browserTabOpen = false
+      let viewTabs = panel.viewTabs
+      if (tab.kind === 'view') viewTabs = panel.viewTabs.filter((view) => view !== tab.view)
 
       let view = panel.view
       let activeFile = panel.activeFile
@@ -3362,6 +3423,8 @@ export const useAppStore = create<AppState>((set, get) => {
           reviewTabOpen = true
         } else if (next.kind === 'browser') {
           view = 'browser'
+        } else if (next.kind === 'view') {
+          view = next.view
         } else {
           view = 'files'
           activeFile = next.path
@@ -3379,6 +3442,7 @@ export const useAppStore = create<AppState>((set, get) => {
         browserTabOpen,
         activeTerminalId,
         view,
+        viewTabs,
         activeFile,
         openFiles
       })
@@ -3970,6 +4034,41 @@ export const useAppStore = create<AppState>((set, get) => {
       window.pi.send(workspace, { type: 'rename-session-file', file, name: trimmed })
     },
 
+    smartRenameSessionFile(file) {
+      if (!file) return
+      const state = get()
+      const target = state.allSessions.find((item) => item.file === file)
+      const ownerEntry = Object.entries(state.slices).find(([, slice]) => slice.session?.file === file)
+      // 加载态按会话自己的项目记，和侧栏 sessionKey(item.cwd, item.file) 对齐；
+      // 命令则优先落回它自己的通道，项目没开着时借当前通道（会话文件在同一个目录下）
+      const owner = target?.cwd ?? ownerEntry?.[1].workspace ?? state.active
+      if (!owner) return
+      const ownerChannel =
+        state.sessionChannels[sessionKey(owner, file)] ??
+        ownerEntry?.[0] ??
+        state.activeChannels[owner]
+      const channel = ownerChannel ?? currentChannelFor()
+      if (!channel) return
+      const key = sessionKey(owner, file)
+      if (state.renamingSessions[key]) return
+      set((s) => ({ renamingSessions: { ...s.renamingSessions, [key]: true } }))
+      window.pi.send(owner, { type: 'smart-rename-session', file }, channel)
+      // 兜底：宿主的 host 挂了或被重启，就收不到 smart-rename 事件了，
+      // 不清掉加载态的话这个会话会一直转圈
+      window.setTimeout(() => {
+        if (!get().renamingSessions[key]) return
+        set((s) => {
+          const next = { ...s.renamingSessions }
+          delete next[key]
+          return { renamingSessions: next }
+        })
+        get().showToast(
+          get().locale === 'en' ? 'Smart rename timed out' : '智能重命名超时，请稍后再试',
+          'error'
+        )
+      }, SMART_RENAME_CLIENT_TIMEOUT_MS)
+    },
+
     branchSessionFromFile(file) {
       const workspace = get().active
       if (!workspace || !file) return
@@ -4397,18 +4496,4 @@ function notifyDesktop(input: NotifyInput): void {
 /** 展示用的工作区名称：默认工作区用统一叫法，其余用目录名 */
 export function workspaceLabel(workspace: string | null, scratch: string | null): string {
   return workspace && workspace === scratch ? '默认工作区' : workspaceName(workspace)
-}
-
-/**
- * 把「会话落点」的取值解析成真实目录：
- * 'scratch' 哨兵 → 内置草稿目录；空值 → 回落到当前项目。
- */
-export function resolveWorkspace(
-  value: string | null | undefined,
-  scratch: string | null,
-  fallback: string | null
-): string | null {
-  if (!value) return fallback
-  if (value === SCRATCH_WORKSPACE) return scratch
-  return value
 }

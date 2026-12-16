@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import type { GitRepoInfo } from '../../../shared/protocol'
-import { SCRATCH_WORKSPACE } from '../../../shared/protocol'
-import { resolveWorkspace, useAppStore, useWorkspace, workspaceName } from '../store/app-store'
+import { isScratchLanding, resolveLanding } from '../../../shared/session-landing'
+import { useAppStore, useWorkspace, workspaceName } from '../store/app-store'
 import { Icon } from './Icon'
 
 /**
@@ -15,9 +15,9 @@ export function SessionTargetBar(): ReactElement | null {
   const recentWorkspaces = useAppStore((state) => state.recentWorkspaces)
   const defaultWorkspace = useAppStore((state) => state.defaultWorkspace)
   const scratchWorkspace = useAppStore((state) => state.scratchWorkspace)
+  const switchWorkspace = useAppStore((state) => state.switchWorkspace)
   const target = useAppStore((state) => state.sessionTarget)
   const setSessionTarget = useAppStore((state) => state.setSessionTarget)
-  const setDefaultWorkspace = useAppStore((state) => state.setDefaultWorkspace)
   const chooseWorkspace = useAppStore((state) => state.chooseWorkspace)
   const { messages, streaming } = useWorkspace()
 
@@ -31,10 +31,9 @@ export function SessionTargetBar(): ReactElement | null {
   /** 记录上一次读取 git 信息的项目，用于判断是否换了仓库 */
   const lastProject = useRef<string | null>(null)
 
-  // 落点只由「默认工作区设置」决定：设了就跟着它，没设就跟随当前项目
-  const project = resolveWorkspace(defaultWorkspace, scratchWorkspace, active)
-  const scratchDefault = defaultWorkspace === SCRATCH_WORKSPACE
-  const isScratch = !!project && !!scratchWorkspace && project === scratchWorkspace
+  // 落点跟随当前打开的项目；只有停在默认工作区时它才不等于 active
+  const project = resolveLanding(defaultWorkspace, scratchWorkspace, active)
+  const isScratch = isScratchLanding(project, scratchWorkspace)
   const isRepo = !!git?.repo && !isScratch
   const branch = target.newBranch.trim() || target.branch || git?.branch || ''
   const gitStatus: string[] = []
@@ -132,37 +131,26 @@ export function SessionTargetBar(): ReactElement | null {
           </button>
           {open === 'project' ? (
             <div className="target-menu">
-              {/* 这里每一行都是「新建会话的默认落点」，勾选表示当前默认 */}
-              <button
-                className={`target-option ${!defaultWorkspace ? 'is-active' : ''}`}
-                type="button"
-                title="新建会话落在当前打开的项目"
-                onClick={() => {
-                  setOpen(null)
-                  setSessionTarget({ branch: '', newBranch: '' })
-                  setDefaultWorkspace(null)
-                }}
-              >
-                <Icon name="monitor" size={12} />
-                <span className="target-option-text">跟随当前项目</span>
-                {!defaultWorkspace ? <Icon name="check" size={12} /> : null}
-              </button>
-              <button
-                className={`target-option ${scratchDefault ? 'is-active' : ''}`}
-                type="button"
-                title={scratchWorkspace ?? undefined}
-                onClick={() => {
-                  setOpen(null)
-                  setSessionTarget({ branch: '', newBranch: '' })
-                  setDefaultWorkspace(SCRATCH_WORKSPACE)
-                }}
-              >
-                <Icon name="folder" size={12} />
-                <span className="target-option-text">默认工作区</span>
-                {scratchDefault ? <Icon name="check" size={12} /> : null}
-              </button>
+              {/* 每一行都是「把新建会话开到这里」：直接切项目，落点随之搬过去。
+                  勾选表示它就是当前打开的项目——切完项目新建会话就开在它里面。 */}
+              {scratchWorkspace ? (
+                <button
+                  className={`target-option ${isScratch ? 'is-active' : ''}`}
+                  type="button"
+                  title={scratchWorkspace}
+                  onClick={() => {
+                    setOpen(null)
+                    setSessionTarget({ branch: '', newBranch: '' })
+                    void switchWorkspace(scratchWorkspace)
+                  }}
+                >
+                  <Icon name="folder" size={12} />
+                  <span className="target-option-text">默认工作区</span>
+                  {isScratch ? <Icon name="check" size={12} /> : null}
+                </button>
+              ) : null}
               {recentWorkspaces.map((path) => {
-                const selected = defaultWorkspace === path
+                const selected = path === active
                 return (
                   <button
                     key={path}
@@ -172,7 +160,7 @@ export function SessionTargetBar(): ReactElement | null {
                     onClick={() => {
                       setOpen(null)
                       setSessionTarget({ branch: '', newBranch: '' })
-                      setDefaultWorkspace(path)
+                      void switchWorkspace(path)
                     }}
                   >
                     <Icon name="folder" size={12} />

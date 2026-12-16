@@ -255,12 +255,19 @@ const DICT: Record<string, string> = {
   '权限：请求审批': 'Permissions: ask each time',
   '权限：帮我审批': 'Permissions: auto-approve',
   '权限：完全权限': 'Permissions: full access',
-  每次敏感操作前都先问你: 'Ask me before every sensitive action',
-  'AI 先审一遍，拿不准再问你': 'The AI screens each action and asks when unsure',
-  'Shell 不再询问；文件工具仍限制在工作区':
-    'Shell stops asking; file tools stay within the workspace',
-  '开启后，Shell 命令不再询问你；文件工具仍限制在当前工作区，且不能写入受保护的配置目录。':
-    'Once enabled, Shell commands stop asking; file tools stay within the current workspace and cannot write to protected configuration folders.',
+  工具权限: 'Tool permissions',
+  选择工具权限: 'Choose tool permissions',
+  只对当前会话生效: 'Applies to this chat only',
+  高风险: 'Risky',
+  '命令与写文件都先问你，逐次确认': 'Ask before every command and file write',
+  'AI 先审一遍，低风险直接放行，拿不准再问你':
+    'The AI reviews first, runs low-risk actions, and asks when unsure',
+   '不再询问也不再拦截命令；文件工具仍限在工作区':
+    'No asking and no command blocking; file tools stay within the workspace',
+  '选择按会话保存，新会话从「请求审批」开始':
+    'Saved per chat; new chats start with ask each time',
+  '开启后，Shell 命令既不再询问你，也不再被硬拦截（rm -rf /、sudo 之类同样放行）；文件工具仍限制在当前工作区，且不能写入受保护的配置目录。':
+    'Once enabled, Shell commands stop asking and stop being blocked (rm -rf / and sudo go through too); file tools stay within the current workspace and cannot write to protected configuration folders.',
   '自动放行，破坏性命令仍会拦截': 'Auto-approve; destructive commands are still blocked',
   '不再询问，也不再拦截': 'No more asking, no more blocking',
   '开启完全权限？': 'Enable full access?',
@@ -673,6 +680,8 @@ const DICT: Record<string, string> = {
   分支: 'Branch',
   创建分支: 'Create branch',
   重命名: 'Rename',
+  '智能重命名': 'Smart rename',
+  '正在生成标题': 'Generating title',
   更多: 'More',
   归档: 'Archive',
   永久删除: 'Delete permanently',
@@ -851,13 +860,13 @@ const DICT: Record<string, string> = {
   没有执行记录: 'No run log',
   '（没有记录任务）': '(no task recorded)',
   读取中: 'Loading',
-  // 本会话产物面板
-  产物: 'Artifacts',
-  本会话产物: 'Session artifacts',
+  // 本会话文件变更面板
+  文件变更: 'File changes',
+  本会话文件变更: 'Session file changes',
   本会话改过的文件: 'Files changed in this session',
   这个会话还没有改动文件: 'No files changed in this session yet',
   默认打开方式: 'Default open with',
-  '在产物、文件面板里双击打开文件时用哪个应用': 'App used when opening files from artifacts and the file panel',
+  '在文件变更、文件面板里双击打开文件时用哪个应用': 'App used when opening files from file changes and the file panel',
   // 消息导航、侧栏与插件面板
   本次会话: 'This chat',
   '（空消息）': '(empty message)',
@@ -1003,7 +1012,7 @@ const DICT: Record<string, string> = {
   '查看计划与待办进度': 'View plans and to-do progress',
   '切换到定时任务': 'Switch to scheduled tasks',
   '管理应用打开时自动执行的任务': 'Manage tasks that run automatically when the app opens',
-  '切换到产物': 'Switch to artifacts',
+  '切换到文件变更': 'Switch to file changes',
   '切换到子代理': 'Switch to subagents',
   '写入 ~/.pi/agent/agents/<name>.md；同名配置不会被覆盖。':
     'Writes ~/.pi/agent/agents/<name>.md; existing configs are not overwritten.',
@@ -1026,7 +1035,7 @@ const DICT: Record<string, string> = {
   命令面板: 'Command palette',
   回到对话输入框: 'Return to the composer',
   在当前工作区打开终端面板: 'Open the terminal in the current workspace',
-  在当前或默认工作区开始新会话: 'Start a new chat in the current or default workspace',
+  在当前打开的项目里开始新会话: 'Start a new chat in the project you are viewing',
   在轨迹中定位: 'Locate in trace',
   复制回答: 'Copy answer',
   '子代理 profile 与并发': 'Subagent profiles and concurrency',
@@ -1035,6 +1044,8 @@ const DICT: Record<string, string> = {
   引用: 'Quote',
   引用到输入框: 'Quote into composer',
   归档当前会话: 'Archive this chat',
+  智能重命名当前会话: 'Smart rename this chat',
+  '让模型读一遍对话，自动起一个标题': 'Let the model read the chat and write a title',
   '当前会话仍在运行，归档会停止工作': 'This chat is still running; archiving will stop it',
   恢复或删除归档会话: 'Restore or delete archived chats',
   打开内置终端: 'Open built-in terminal',
@@ -1425,7 +1436,7 @@ const RULES: Array<[RegExp, (match: RegExpMatchArray) => string]> = [
   [/^系统提示追加 (\d+)$/, (m) => `System prompt addition ${m[1]}`],
   [/^项目 mcp\.json 解析失败：(.+)$/, (m) => `Failed to parse the project mcp.json: ${m[1]}`],
   [/^已被安全策略硬拦截：(.+)$/, (m) => `Blocked by the security policy: ${m[1]}`],
-  [/^写入路径不在当前工作区内：(.+)$/, (m) => `Write path is outside the current workspace: ${m[1]}`],
+  [/^无法写入该路径：(.+)$/, (m) => `Cannot write to this path: ${m[1]}`],
   [/^收到：「(.+)」。这是演示模式，下面模拟一次 bash 调用。$/,
     (m) => `Received: "${m[1]}". This is demo mode; simulating one bash call below.`],
   [/^在线目录同步失败，已使用内置精选：(.+)$/,

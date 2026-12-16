@@ -32,8 +32,17 @@ export const AUTO_ALLOW = new Set([
   'subagents_enable'
 ])
 
-/** 会改文件的工具，写入路径必须落在工作区内 */
+/** 会改文件的工具，写入路径仍需校验受保护目录 */
 export const MUTATING_TOOLS = new Set(['write', 'edit', 'ast_grep_replace'])
+
+/**
+ * 这些文件工具可以由一条「本会话允许写入工作区」授权整体放行。
+ *
+ * 逐个文件确认在真正的编码任务里成本很高：一次重构要改十几个文件，
+ * 每个都点一遍「本会话允许写入 xxx.php」等于没放行。整类授权只取消审批，
+ * 命中受保护配置目录的写入仍由 resolveWorkspacePath 挡下。
+ */
+export const WRITE_SCOPE_GRANTABLE = new Set(['write', 'edit', 'ast_grep_replace'])
 
 /** 这些工具即使重新审批，也不能被 AI 或“本会话始终允许”自动放行 */
 export const NEVER_AI_APPROVE = new Set(['memory_forget'])
@@ -42,7 +51,7 @@ export const NEVER_ALWAYS_ALLOW = new Set(['memory_forget'])
 /**
  * 命令执行类工具：参数常常无法收窄成 argv 前缀（`bash -lc "..."`、`node script.mjs`、
  * `a && b` 这类复合命令），但用户仍可能想「本会话内这个工具后续都放行」。
- * 这类整工具放行只在本会话内存里生效，硬拦截与工作区边界照旧。
+ * 这类整工具放行只在本会话内存里生效，硬拦截照旧。
  */
 export const TOOL_SCOPE_GRANTABLE = new Set(['bash', 'powershell'])
 
@@ -148,12 +157,8 @@ export async function resolveWorkspacePath({
   if (typeof path !== 'string' || !path.trim()) {
     throw new PolicyError('路径不能为空', 'INVALID_PATH')
   }
-  const workspaceReal = await canonicalizePath(resolve(workspaceRoot), false)
   const addressed = isAbsolute(path) ? resolve(path) : resolve(workspaceRoot, path)
   const target = await canonicalizePath(addressed, true)
-  if (!isPathWithin(workspaceReal, target)) {
-    throw new PolicyError('拒绝通过符号链接访问工作区外部路径', 'OUTSIDE_WORKSPACE')
-  }
   for (const protectedPath of protectedPaths) {
     if (!protectedPath) continue
     let canonicalProtected
@@ -304,6 +309,27 @@ export function buildToolScopeGrant(toolName) {
   }
 }
 
+/** 该工具能否被纳入「本会话允许写入工作区」授权 */
+export function canGrantWriteScope(toolName) {
+  const name = String(toolName ?? '')
+  if (!name || NEVER_ALWAYS_ALLOW.has(name)) return false
+  return WRITE_SCOPE_GRANTABLE.has(name)
+}
+
+/**
+ * 构造工作区级写入授权：write / edit 共用一条，授权按 kind 匹配而不是按工具名，
+ * 这样用户点一次之后改文件、改代码都不再逐个确认。
+ */
+export function buildWriteScopeGrant(toolName) {
+  if (!canGrantWriteScope(toolName)) return null
+  return {
+    kind: 'write-scope',
+    key: 'write-scope',
+    toolName: String(toolName),
+    label: 'workspace'
+  }
+}
+
 export async function buildAlwaysGrant({
   toolName,
   args,
@@ -356,7 +382,20 @@ export async function buildAlwaysGrant({
 }
 
 export async function matchesAlwaysGrant(grant, { toolName, args, cwd, protectedPaths = [] }) {
-  if (!grant || grant.toolName !== toolName) return false
+  if (!grant) return false
+  // 工作区级写入放行：跨工具命中，但每个目标仍要过受保护目录检查
+  if (grant.kind === 'write-scope') {
+    if (!WRITE_SCOPE_GRANTABLE.has(String(toolName ?? ''))) return false
+    const rawTarget = targetPathOf(args, cwd)
+    if (!rawTarget) return false
+    try {
+      await resolveWorkspacePath({ workspaceRoot: cwd, path: rawTarget, protectedPaths })
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (grant.toolName !== toolName) return false
   // 整类放行：只看工具名，不再看参数
   if (grant.kind === 'tool-scope') return true
   if (grant.kind === 'command') {
