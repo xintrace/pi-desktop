@@ -15,6 +15,7 @@ import { ToolCard } from './ToolCard'
 import { formatDuration } from '../lib/duration'
 import { dateLocale, formatTokens } from '../lib/format'
 import { splitNotice } from '../lib/notice'
+import { hasArtifactEvidence } from '../lib/artifacts'
 
 function UserMessage({ item }: { item: UserItem }): ReactElement {
   const editUserMessage = useAppStore((state) => state.editUserMessage)
@@ -176,6 +177,7 @@ function TurnFiles({ item }: { item: TurnItem }): ReactElement | null {
   const workspace = useAppStore((state) => state.active)
   const openFilePanel = useAppStore((state) => state.openFilePanel)
   const referenceFiles = useAppStore((state) => state.referenceFiles)
+  const showToast = useAppStore((state) => state.showToast)
   const [openPath, setOpenPath] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; path: string } | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
@@ -199,10 +201,9 @@ function TurnFiles({ item }: { item: TurnItem }): ReactElement | null {
     }
   }, [menu])
 
-  if (!item.files || item.files.length === 0) return null
-
-  // 被 .gitignore 排除的产物在「产物」面板里，这里只算仓库里的改动
-  const files = item.files.filter((file) => !file.ignored)
+  // 被 .gitignore 排除的产物在「产物」面板里，这里只算仓库里的改动；
+  // 没有 patch、也没有字节数的条目是旧版本按 mtime 判出的误报，直接丢掉
+  const files = (item.files ?? []).filter((file) => !file.ignored && hasArtifactEvidence(file))
   if (files.length === 0) return null
 
   const relative = (path: string): string => {
@@ -304,7 +305,21 @@ function TurnFiles({ item }: { item: TurnItem }): ReactElement | null {
           <button
             type="button"
             onClick={() => {
-              void window.pi.showInFolder(absolute(menu.path))
+              void window.pi.openPath(absolute(menu.path)).then((error) => {
+                if (error) showToast(error, 'error')
+              })
+              setMenu(null)
+            }}
+          >
+            <Icon name="external" size={13} />
+            在默认应用打开
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void window.pi.showInFolder(absolute(menu.path)).then((error) => {
+                if (error) showToast(error, 'error')
+              })
               setMenu(null)
             }}
           >

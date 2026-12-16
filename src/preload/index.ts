@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   BrowserAction,
   BrowserLayout,
@@ -91,8 +91,16 @@ const bridge: PiBridge = {
   readRefFiles(paths: string[]): Promise<RefFileData[]> {
     return ipcRenderer.invoke('pi:read-ref-files', paths)
   },
-  readClipboardImage(): Promise<RefFileData | null> {
-    return ipcRenderer.invoke('pi:read-clipboard-image')
+  readClipboardImages(): Promise<RefFileData[]> {
+    return ipcRenderer.invoke('pi:read-clipboard-images')
+  },
+  pathForFile(file: File): string {
+    // preload 里拿到的是渲染进程的 File，webUtils 只在 preload 侧可用
+    try {
+      return webUtils.getPathForFile(file) || ''
+    } catch {
+      return ''
+    }
   },
   gitInfo(path: string): Promise<GitRepoInfo> {
     return ipcRenderer.invoke('pi:git-info', path)

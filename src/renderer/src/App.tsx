@@ -17,6 +17,7 @@ import { ArtifactsPanel } from './components/ArtifactsPanel'
 import { ScheduledTasksPanel } from './components/ScheduledTasksPanel'
 import { UpdateNotice } from './components/UpdateNotice'
 import { ArchiveUndoNotice } from './components/ArchiveUndoNotice'
+import { Toast } from './components/Toast'
 import { CommandPalette } from './components/CommandPalette'
 import { ThreadSwitcher } from './components/ThreadSwitcher'
 import { ApprovalDock } from './components/ApprovalDock'
@@ -425,6 +426,7 @@ export default function App(): ReactElement {
         {webRuntime ? <WorkspacePicker /> : null}
         <UpdateNotice />
         <ArchiveUndoNotice />
+        <Toast />
       </div>
     )
 
@@ -494,6 +496,7 @@ export default function App(): ReactElement {
       <ShareResultDialog />
       <UpdateNotice />
       <ArchiveUndoNotice />
+      <Toast />
       <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} />
       <ThreadSwitcher />
     </div>

@@ -1326,6 +1326,60 @@ body.is-sidebar-resizing {
   padding: 0 5px;
 }
 
+/*
+ * 会话里的文件链接。
+ * 外形沿用行内代码：它出现在什么位置不该因为「能点」而变化，
+ * 只在悬停时给一点可点的信号（下划线 + 图标变深），避免整段回答看起来像链接墙。
+ */
+.file-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  max-width: 100%;
+  min-height: 0;
+  padding: 0 5px;
+  border: 0.5px solid var(--border-1);
+  border-radius: var(--radius-sm);
+  background: var(--inline-code-bg);
+  color: var(--label-2);
+  font-family: var(--font-mono);
+  font-size: var(--code-size);
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+.file-link > svg {
+  flex: none;
+  align-self: center;
+  color: var(--label-4);
+  translate: 0 0.5px;
+}
+.file-link-label,
+.file-link-code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-link:hover {
+  border-color: var(--border-3);
+  color: var(--label-1);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.file-link:hover > svg {
+  color: var(--accent);
+}
+.file-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* 四条菜单项的文案比会话菜单的平均长度长，默认宽度会把「在 Finder 中显示」挤成省略号 */
+.file-link-menu {
+  min-width: 200px;
+}
+
 .code-block {
   margin: 12px 0;
   border: 0.5px solid var(--border-2);
@@ -10101,6 +10155,64 @@ body.is-sidebar-resizing {
   cursor: pointer;
 }
 .archive-notice-close:hover {
+  background: var(--hover);
+  color: var(--label-1);
+}
+
+/*
+ * 轻提示：与「已归档」同位，但更低调。
+ * 只报一次性结果（打开失败、路径已复制），不承载需要用户决策的内容。
+ */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 70;
+  max-width: min(460px, calc(100vw - 32px));
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 8px 7px 12px;
+  border: 0.5px solid var(--border-2);
+  border-radius: 999px;
+  background: var(--bg-layer-1);
+  color: var(--label-2);
+  font-size: var(--ui-size);
+  box-shadow: var(--shadow-pop);
+  transform: translateX(-50%);
+  animation: archive-notice-in 0.16s var(--ease, ease);
+}
+.toast.is-error {
+  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+  color: var(--label-1);
+}
+.toast > svg {
+  flex: none;
+  color: var(--label-3);
+}
+.toast.is-error > svg {
+  color: var(--danger);
+}
+.toast-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.toast-close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--label-4);
+  cursor: pointer;
+}
+.toast-close:hover {
   background: var(--hover);
   color: var(--label-1);
 }

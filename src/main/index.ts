@@ -43,6 +43,7 @@ import {
 } from './git'
 import { scratchWorkspacePath } from './scratch'
 import { listAvailableOpeners, openWithApp } from './openers'
+import { expandPath } from './path-expand'
 import { listSystemFonts } from './fonts'
 import { initMarket, marketCatalog } from './market'
 import {
@@ -779,11 +780,16 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('pi:open-path', async (_event, path: string) => {
-    if (typeof path !== 'string' || !existsSync(path)) return text('文件不存在', 'File not found')
+    if (typeof path !== 'string' || !path.trim()) return text('路径为空', 'Path is empty')
+    // 会话里的路径可能是 `~/x`，先展开再判断存在性
+    const target = expandPath(path)
+    if (!existsSync(target)) {
+      return text(`找不到文件：${target}`, `File not found: ${target}`)
+    }
     // 设置了默认编辑器就交给它；没配或那个 app 已经不在，退回系统默认程序
-    const handled = await openWithApp(path, getSettings().fileOpener)
+    const handled = await openWithApp(target, getSettings().fileOpener)
     if (handled.handled) return handled.error
-    const error = await shell.openPath(path)
+    const error = await shell.openPath(target)
     return error || null
   })
 
@@ -792,8 +798,9 @@ function registerIpc(): void {
 
   ipcMain.handle('pi:show-in-folder', (_event, path: string) => {
     if (typeof path !== 'string' || !path) return text('路径为空', 'Path is empty')
-    if (!existsSync(path)) return text('文件不存在', 'File not found')
-    shell.showItemInFolder(path)
+    const target = expandPath(path)
+    if (!existsSync(target)) return text(`找不到文件：${target}`, `File not found: ${target}`)
+    shell.showItemInFolder(target)
     return null
   })
 
@@ -815,28 +822,45 @@ function registerIpc(): void {
       .map(readRefFile)
   })
 
-  ipcMain.handle('pi:read-clipboard-image', async (): Promise<RefFileData | null> => {
+  /**
+   * 剪贴板里的全部图片。
+   * macOS 一次拷贝多张图时剪贴板里是多条 item，只取第一条会让「粘贴多张截图」只进一张，
+   * 所以整批读出来交给渲染层编号。
+   */
+  ipcMain.handle('pi:read-clipboard-images', async (): Promise<RefFileData[]> => {
     try {
       const items = await clipboard.read()
+      const files: RefFileData[] = []
       for (const item of items) {
         const type = item.types.find((candidate) => candidate.startsWith('image/'))
         if (!type) continue
         const blob = (await item.getType(type)) as Blob
-        if (!blob || blob.size === 0 || blob.size > MAX_REF_IMAGE_BYTES) continue
+        if (!blob || blob.size === 0) continue
+        if (blob.size > MAX_REF_IMAGE_BYTES) {
+          files.push({
+            path: '',
+            name: `${text('剪贴板图片', 'Clipboard image')}.${type.split('/')[1] ?? 'png'}`,
+            size: blob.size,
+            kind: 'image',
+            mimeType: type,
+            error: text('图片超过 8 MB，请先压缩', 'Image is over 8 MB; compress it first')
+          })
+          continue
+        }
         const buffer = Buffer.from(await blob.arrayBuffer())
-        return {
+        files.push({
           path: '',
           name: `${text('剪贴板图片', 'Clipboard image')}.${type.split('/')[1] ?? 'png'}`,
           size: buffer.length,
           kind: 'image',
           mimeType: type,
           dataUrl: `data:${type};base64,${buffer.toString('base64')}`
-        }
+        })
       }
-      return null
+      return files
     } catch (error) {
       log(`[clipboard] read failed ${String(error)}`)
-      return null
+      return []
     }
   })
 

@@ -11,12 +11,27 @@ import type {
 } from '../../shared/protocol'
 import { pickPath } from './lib/workspace-picker'
 import { setConnectionState } from './lib/connection-status'
-
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024
-const MAX_TEXT_BYTES = 256 * 1024
+import { readLocalFile } from './lib/refs'
 
 function uiText(zh: string, en: string): string {
   return document.documentElement.lang === 'en' ? en : zh
+}
+
+/**
+ * 服务端的错误响应体是 JSON（`{"error":"找不到文件：…"}`），
+ * 直接 String(error) 会把 JSON 外壳一起丢给用户，这里只取那句话。
+ */
+function errorText(error: unknown, fallback: string): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '')
+  const body = raw.trim()
+  if (!body) return fallback
+  try {
+    const parsed = JSON.parse(body) as { error?: unknown }
+    if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error.trim()
+  } catch {
+    // 不是 JSON 就按纯文本处理
+  }
+  return body
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -33,35 +48,6 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(detail || `HTTP ${response.status}`)
   }
   return (await response.json()) as T
-}
-
-function fileToRef(file: File): Promise<RefFileData> {
-  const base = { path: file.name, name: file.name, size: file.size }
-  const image = file.type.startsWith('image/')
-  if (image && file.size > MAX_IMAGE_BYTES) {
-    return Promise.resolve({ ...base, kind: 'image', mimeType: file.type, error: '图片超过 8 MB' })
-  }
-  if (!image && file.size > MAX_TEXT_BYTES) {
-    return Promise.resolve({ ...base, kind: 'binary', mimeType: file.type, error: '文件超过 256 KB' })
-  }
-  return new Promise((resolve) => {
-    const reader = new FileReader()
-    reader.onerror = () => resolve({ ...base, kind: 'binary', error: '读取失败' })
-    reader.onload = () => {
-      const result = reader.result
-      if (typeof result !== 'string') {
-        resolve({ ...base, kind: 'binary', error: '读取失败' })
-        return
-      }
-      resolve(
-        image
-          ? { ...base, kind: 'image', mimeType: file.type, dataUrl: result }
-          : { ...base, kind: 'text', mimeType: file.type, content: result }
-      )
-    }
-    if (image) reader.readAsDataURL(file)
-    else reader.readAsText(file)
-  })
 }
 
 function pickFiles(): Promise<File[]> {
@@ -201,18 +187,30 @@ export function installWebBridge(): void {
       })
     },
     async openPath(path: string): Promise<string | null> {
-      const result = await api<{ ok: boolean; error?: string }>('/api/open-path', {
-        method: 'POST',
-        body: JSON.stringify({ path })
-      })
-      return result.ok ? (result.error ?? null) : (result.error ?? '打开失败')
+      /**
+       * 与桌面端保持同一约定：失败时 resolve 一句可展示的原因，而不是 reject。
+       * 调用方都是「点了顺手开一个文件」，抛异常只会变成没人接的 unhandledrejection。
+       */
+      try {
+        const result = await api<{ ok: boolean; error?: string }>('/api/open-path', {
+          method: 'POST',
+          body: JSON.stringify({ path })
+        })
+        return result.ok ? (result.error ?? null) : (result.error ?? '打开失败')
+      } catch (error) {
+        return errorText(error, '打开失败')
+      }
     },
     async showInFolder(path: string): Promise<string | null> {
-      const result = await api<{ ok: boolean; error?: string }>('/api/show-in-folder', {
-        method: 'POST',
-        body: JSON.stringify({ path })
-      })
-      return result.ok ? null : (result.error ?? '定位失败')
+      try {
+        const result = await api<{ ok: boolean; error?: string }>('/api/show-in-folder', {
+          method: 'POST',
+          body: JSON.stringify({ path })
+        })
+        return result.ok ? null : (result.error ?? '定位失败')
+      } catch (error) {
+        return errorText(error, '定位失败')
+      }
     },
     async pickDirectory(): Promise<string | null> {
       const path = await pickPath('directory')
@@ -240,7 +238,7 @@ export function installWebBridge(): void {
     },
     async pickRefFiles(): Promise<RefFileData[]> {
       const files = await pickFiles()
-      return Promise.all(files.map(fileToRef))
+      return Promise.all(files.map(readLocalFile))
     },
     async readRefFiles(paths: string[]): Promise<RefFileData[]> {
       return api<RefFileData[]>('/api/ref-files', {
@@ -248,32 +246,45 @@ export function installWebBridge(): void {
         body: JSON.stringify({ paths })
       })
     },
-    async readClipboardImage(): Promise<RefFileData | null> {
+    /** 浏览器剪贴板里可能同时有多张图，全部读出来 */
+    async readClipboardImages(): Promise<RefFileData[]> {
+      let items: ClipboardItems = []
       try {
-        const items = await navigator.clipboard.read()
-        for (const item of items) {
-          const type = item.types.find((candidate) => candidate.startsWith('image/'))
-          if (!type) continue
-          const blob = await item.getType(type)
-          const dataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader()
-            reader.onload = () => resolve(String(reader.result))
-            reader.onerror = () => reject(reader.error)
-            reader.readAsDataURL(blob)
-          })
-          return {
-            path: 'clipboard',
-            name: 'clipboard.png',
-            size: blob.size,
-            kind: 'image',
-            mimeType: type,
-            dataUrl
-          }
-        }
+        items = await navigator.clipboard.read()
       } catch {
         // 浏览器不支持或用户拒绝剪贴板权限
+        return []
       }
-      return null
+      const files: RefFileData[] = []
+      for (const item of items) {
+        for (const type of item.types.filter((candidate) => candidate.startsWith('image/'))) {
+          try {
+            const blob = await item.getType(type)
+            if (!blob || blob.size === 0) continue
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader()
+              reader.onload = () => resolve(String(reader.result))
+              reader.onerror = () => reject(reader.error)
+              reader.readAsDataURL(blob)
+            })
+            files.push({
+              path: '',
+              name: `clipboard.${type.split('/')[1] ?? 'png'}`,
+              size: blob.size,
+              kind: 'image',
+              mimeType: type,
+              dataUrl
+            })
+          } catch {
+            // 单张读失败不影响其他图片
+          }
+        }
+      }
+      return files
+    },
+    /** 浏览器里拿不到本地路径，交给粘贴/拖入的 File 自己带内容 */
+    pathForFile(): string {
+      return ''
     },
     async gitInfo(path: string) {
       return api(`/api/git?repo=${encodeURIComponent(path)}`)

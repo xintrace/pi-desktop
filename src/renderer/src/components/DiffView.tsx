@@ -1,5 +1,6 @@
 import { useMemo, type ReactElement } from 'react'
 import type { ToolDiff } from '../../../shared/protocol'
+import { useAppStore } from '../store/app-store'
 import { Icon } from './Icon'
 
 interface DiffRow {
@@ -62,6 +63,7 @@ function relativePath(path: string | null, cwd: string | null): string {
 
 export function DiffView({ diff, cwd }: { diff: ToolDiff; cwd: string | null }): ReactElement {
   const { rows, hidden } = useMemo(() => parsePatch(diff.patch), [diff.patch])
+  const showToast = useAppStore((state) => state.showToast)
 
   return (
     <div className="diff">
@@ -70,8 +72,13 @@ export function DiffView({ diff, cwd }: { diff: ToolDiff; cwd: string | null }):
         <button
           className="diff-path"
           type="button"
-          title={diff.path ?? ''}
-          onClick={() => diff.path && void window.pi.openPath(diff.path)}
+          title={`在默认应用打开 ${diff.path ?? ''}`}
+          onClick={() => {
+            if (!diff.path) return
+            void window.pi.openPath(diff.path).then((error) => {
+              if (error) showToast(error, 'error')
+            })
+          }}
         >
           {relativePath(diff.path, cwd)}
         </button>

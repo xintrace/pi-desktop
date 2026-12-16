@@ -18,7 +18,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { createAutoToolDefinitions } from './auto-tools.mjs'
 import { withoutDuplicateSubagentExtension as dedupeSubagentExtensions } from './builtin-subagents.mjs'
-import { diffScans, isBinaryArtifact, scanWorkspace } from './artifact-scan.mjs'
+import {
+  diffScans,
+  isBinaryArtifact,
+  isNoiseArtifactPath,
+  resetScanCache,
+  scanWorkspace
+} from './artifact-scan.mjs'
 import { apiKeyProviderIds, credentialSourceFor } from './credential-source.mjs'
 import { discoverModels } from './model-discovery.mjs'
 import { openEventLedger } from './event-ledger.mjs'
@@ -45,7 +51,9 @@ import {
   MUTATING_TOOLS,
   NEVER_AI_APPROVE,
   buildAlwaysGrant,
+  buildToolScopeGrant,
   captureTargetGuard,
+  canGrantToolScope,
   isCriticalDestructiveCommand,
   isTargetGuardCurrent,
   matchesAlwaysGrant,
@@ -685,8 +693,25 @@ function persistSessionTurnFiles(sessionFile, turnIndex, files) {
 }
 
 /**
- * 老版本落盘的轮次列表里没有忽略标记（那时候还没这个概念）。
- * 打开会话时按当前规则补一遍，老会话的「变更文件」与产物分层也对得上。
+ * 产物记录里存的是绝对路径；噪音判定只看相对工作区的那一段，
+ * 否则工作区路径里恰好带 `runtime`、`build` 之类的段会被误判。
+ */
+function workspaceRelativePath(path) {
+  if (typeof path !== 'string' || !path) return ''
+  if (!cwd) return path
+  const root = resolve(cwd)
+  const absolute = resolve(path)
+  if (absolute === root) return ''
+  return absolute.startsWith(`${root}${sep}`) ? absolute.slice(root.length + 1) : path
+}
+
+/**
+ * 整理老版本落盘的轮次列表：补忽略标记，并清掉没有证据的误报条目。
+ *
+ * 早期产物只按 mtime 判定，于是缓存重建、`git switch` 恢复的文件都被记成
+ * 「改了 0 行、没有 patch」的产物，一个会话能攒出几百上千条。新版本给快照
+ * 产物写入字节数，真有 churn 的文件会带上它；既没有 patch、没有字节数，
+ * 也没有行数变化的条目，就是那批噪音。
  */
 async function refreshPersistedTurnFiles(sessionFile) {
   const turns = readSessionTurnFiles(sessionFile)
@@ -696,8 +721,21 @@ async function refreshPersistedTurnFiles(sessionFile) {
   for (const index of indexes) {
     const list = turns[index]
     if (!Array.isArray(list) || list.length === 0) continue
-    const marked = await markIgnoredFiles(list)
-    if (marked.some((file, at) => !!file.ignored !== !!list[at]?.ignored)) {
+    const kept = list.filter(
+      (file) =>
+        // 只有两类记录可以验证：工具 diff 带 patch，快照产物带 size。
+        // 老记录两者都没有，它们来自「只比 mtime」的旧实现，无法确认。
+        !!file?.patch ||
+        // 快照产物落在依赖、缓存与构建目录里的不算：旧版本把整目录的
+        // 遍历结果都记成了产物，历史会话里必须清掉
+        (typeof file?.size === 'number' &&
+          !isNoiseArtifactPath(workspaceRelativePath(file?.path)))
+    )
+    const marked = await markIgnoredFiles(kept)
+    if (
+      marked.length !== list.length ||
+      marked.some((file, at) => !!file.ignored !== !!list[at]?.ignored)
+    ) {
       turns[index] = marked
       changed = true
     }
@@ -1170,6 +1208,9 @@ async function needsApproval(toolName, args) {
 
 function alwaysLabelFor(grant) {
   if (!grant) return undefined
+  if (grant.kind === 'tool-scope') {
+    return t(`本会话后续都允许 ${grant.toolName}`, `Always allow ${grant.toolName} for the rest of this chat`)
+  }
   if (grant.kind === 'command') {
     return t(
       `本会话允许命令 ${grant.prefix.join(' ')}`,
@@ -1216,7 +1257,12 @@ async function requestApproval(toolCall, args, signal) {
     toolName,
     args,
     canAlwaysAllow: !!alwaysGrant,
-    ...(alwaysGrant ? { alwaysLabel: alwaysLabelFor(alwaysGrant) } : {})
+    ...(alwaysGrant ? { alwaysLabel: alwaysLabelFor(alwaysGrant) } : {}),
+    // 命令前缀收窄失败时（bash -lc、node script、复合命令等），仍可整类放行该工具
+    canAllowTool: canGrantToolScope(toolName),
+    ...(canGrantToolScope(toolName)
+      ? { toolAllowLabel: alwaysLabelFor(buildToolScopeGrant(toolName)) }
+      : {})
   }
   send(payload)
   ledger?.append('approval.requested', {
@@ -1280,6 +1326,17 @@ async function requestApproval(toolCall, args, signal) {
       return undefined
     }
     // 无法收窄的授权只放行这一次，不能退化成“整个工具永远允许”。
+    sendApprovalResolved(requestId, 'once', toolName, ledger)
+    return undefined
+  }
+  if (decision === 'always-tool') {
+    const grant = buildToolScopeGrant(toolCall.name)
+    if (grant) {
+      scopedGrants.set(grant.key, grant)
+      sendApprovalResolved(requestId, 'always-tool', toolName, ledger)
+      return undefined
+    }
+    // 不支持整类放行的工具只能放行这一次
     sendApprovalResolved(requestId, 'once', toolName, ledger)
     return undefined
   }
@@ -3808,6 +3865,8 @@ async function disposeSession(nextSessionFile = undefined) {
   denyAllUiRequests()
   cancelAuthFlow()
   fileSnapshots.clear()
+  // 换会话/换工作区后指纹没有复用价值，留着只会占内存
+  resetScanCache()
   scopedGrants.clear()
   pendingPrompts.length = 0
   promptActive = false
@@ -4215,16 +4274,21 @@ function attachSession(agentSession) {
           }
           // 把快照差集并进这一轮的文件列表：write/edit 已有的文本 diff 优先，
           // 快照只补它们没覆盖到的文件（脚本产物、二进制文件）
-          for (const change of diffScans(turnScanBefore, scanWorkspace(cwd))) {
+          // 收尾这一遍只看工作区里相对 HEAD 脏的文件：分支切换、
+          // 依赖安装这类「内容变了但不是本会话产出」的改动不会混进来。
+          for (const change of diffScans(turnScanBefore, scanWorkspace(cwd, { onlyChanged: true }))) {
             const path = join(cwd ?? '', change.path)
             // 同一个文件已经被 write/edit 记过：保留它更精确的行数与 patch
             if (runTurnFiles.has(path)) continue
+            // 脚本产物没有 patch，只有内容指纹与大小能证明它确实变了：
+            // 界面据此区分「真的有产出的二进制文件」和旧版本留下的误报条目。
             runTurnFiles.set(path, {
               path,
               additions: change.status === 'added' ? change.size : 0,
               deletions: 0,
               status: change.status,
-              patch: ''
+              patch: '',
+              size: change.size
             })
           }
           turnScanBefore = null
@@ -5797,12 +5861,13 @@ async function runUserBash(command, excludeFromContext) {
     )
     // 用户手动跑的 ! 命令同理：产物照报，被忽略的只是不计入「变更文件」
     const produced = await markIgnoredFiles(
-      diffScans(before, scanWorkspace(cwd)).map((change) => ({
+      diffScans(before, scanWorkspace(cwd, { onlyChanged: true })).map((change) => ({
         path: join(cwd ?? '', change.path),
         additions: change.status === 'added' ? change.size : 0,
         deletions: 0,
         status: change.status,
-        patch: ''
+        patch: '',
+        size: change.size
       }))
     )
     send({
@@ -6125,7 +6190,11 @@ async function mockRun(text) {
     requestId,
     toolCallId,
     toolName: 'bash',
-    args: { command: 'ls -la' }
+    args: { command: 'ls -la' },
+    canAlwaysAllow: true,
+    alwaysLabel: t('本会话允许命令 ls', 'Allow command "ls" this session'),
+    canAllowTool: true,
+    toolAllowLabel: t('本会话后续都允许 bash', 'Always allow bash for the rest of this chat')
   }
   send(payload)
   pendingApprovalPayloads.set(requestId, payload)

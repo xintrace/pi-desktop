@@ -16,7 +16,9 @@ import {
   type ChannelPlan
 } from '../lib/session-channel'
 import { isHtmlPreviewPath, openWebHtmlPreview } from '../lib/web-preview'
+import { planRefFiles } from '../lib/refs'
 import type {
+  ApprovalDecision,
   ApprovalRequest,
   ArchivedSession,
   AuthFlowInfo,
@@ -421,6 +423,8 @@ export interface AppState {
   }
   /** 分享完成后的链接 */
   shareResult: { ok: boolean; destination?: 'radius' | 'gist'; url?: string; error?: string } | null
+  /** 一闪而过的操作结果（打开失败、路径已复制）；不动对话内容 */
+  toast: { id: number; text: string; level: 'info' | 'error' } | null
   /** 项目是否包含需要信任的 .pi / .agents 资源 */
   projectTrust: { cwd: string; hasResources: boolean; trusted: boolean } | null
   /** 从轨迹跳到子代理面板时要选中的那次运行 */
@@ -476,7 +480,7 @@ export interface AppState {
   /** 立即发送排队消息：运行中作为引导插入当前这一轮 */
   sendQueuedPromptNow: (id: string) => void
   abort: () => void
-  decide: (requestId: string, decision: 'once' | 'always' | 'deny', workspace?: string) => void
+  decide: (requestId: string, decision: ApprovalDecision, workspace?: string) => void
   setModel: (model: ModelInfo) => void
   /** 在启用模型之间循环切换（对应 pi 的 /scoped-models 循环） */
   cycleModel: (direction?: 1 | -1) => void
@@ -488,6 +492,9 @@ export interface AppState {
   archiveSession: (file: string) => void
   undoArchive: () => void
   dismissArchiveUndo: () => void
+  /** 弹一条轻提示；同一条文案重复触发也会重新计时 */
+  showToast: (text: string, level?: 'info' | 'error') => void
+  dismissToast: () => void
   deleteSessionFile: (file: string) => void
   requestArchived: () => void
   restoreArchived: (file: string) => void
@@ -1223,7 +1230,8 @@ export const useAppStore = create<AppState>((set, get) => {
       .filter((image) => image.data.length > 0)
     const attachments = refs
       .filter((ref) => ref.kind === 'file' && ref.content !== undefined && !ref.error)
-      .map((ref) => ({ path: ref.path ?? '', name: ref.label, content: ref.content ?? '' }))
+      // 浏览器里选的文件没有磁盘路径，用文件名占位，模型至少知道这段内容叫什么
+      .map((ref) => ({ path: ref.path ?? ref.label, name: ref.label, content: ref.content ?? '' }))
     const payload: PromptPayload = {
       text: body,
       ...(skillMatch ? { skill: skillMatch[1] } : {}),
@@ -1796,6 +1804,8 @@ export const useAppStore = create<AppState>((set, get) => {
                 args: event.args,
                 canAlwaysAllow: event.canAlwaysAllow,
                 alwaysLabel: event.alwaysLabel,
+                canAllowTool: event.canAllowTool,
+                toolAllowLabel: event.toolAllowLabel,
                 at: Date.now()
               }
             ]
@@ -1877,7 +1887,13 @@ export const useAppStore = create<AppState>((set, get) => {
           if (pending?.toolCallId) {
             const now = Date.now()
             const label =
-              event.decision === 'deny' ? '已拒绝' : event.decision === 'always' ? '本会话始终允许' : '已允许一次'
+              event.decision === 'deny'
+                ? '已拒绝'
+                : event.decision === 'always-tool'
+                  ? '本会话后续都允许'
+                  : event.decision === 'always'
+                    ? '本会话始终允许'
+                    : '已允许一次'
             updateSlice(channel, (s) => ({
               messages: s.messages.map((item) =>
                 item.kind === 'tool' && item.toolCallId === pending.toolCallId
@@ -2313,6 +2329,7 @@ export const useAppStore = create<AppState>((set, get) => {
     extensionUi: null,
     authFlow: null,
     shareResult: null,
+    toast: null,
     modelDiscovery: { loading: false, models: null },
     projectTrust: null,
     subagentFocusRunId: null,
@@ -2493,6 +2510,7 @@ export const useAppStore = create<AppState>((set, get) => {
         extensionUi: null,
         authFlow: null,
         shareResult: null,
+        toast: null,
         projectTrust: null
       })
       restoreDraft(workspace, currentSlice() ?? undefined)
@@ -3684,25 +3702,14 @@ export const useAppStore = create<AppState>((set, get) => {
     addRefFiles(files) {
       if (files.length === 0) return
       const existing = get().composerRefs
-      const next: ComposerRef[] = []
-      for (const file of files) {
-        const kind: ComposerRef['kind'] = file.kind === 'image' ? 'image' : 'file'
-        const id = `${kind}:${file.path || file.name}`
-        if (existing.some((ref) => ref.id === id)) continue
-        next.push({
-          id,
-          kind,
-          label: file.name,
-          ...(file.path ? { path: file.path } : {}),
-          ...(file.dataUrl ? { dataUrl: file.dataUrl } : {}),
-          ...(file.mimeType ? { mimeType: file.mimeType } : {}),
-          ...(file.content !== undefined ? { content: file.content } : {}),
-          ...(file.size ? { size: file.size } : {}),
-          ...(file.error ? { error: file.error } : {})
-        })
+      // 没有磁盘路径的引用（剪贴板截图、浏览器里选的文件）每次都算新的一件，
+      // 只有真实路径才按路径去重，否则第二张同名截图会被静默丢掉
+      const { added } = planRefFiles(existing, files)
+      if (added.length === 0) {
+        if (files.length > 0) get().showToast('这些文件已经在引用里了')
+        return
       }
-      if (next.length === 0) return
-      writeDraft(get().composerDraft, [...existing, ...next])
+      writeDraft(get().composerDraft, [...existing, ...added])
       set({ composerFocusToken: get().composerFocusToken + 1 })
     },
 
@@ -4017,6 +4024,16 @@ export const useAppStore = create<AppState>((set, get) => {
 
     dismissArchiveUndo() {
       set({ archiveUndo: null })
+    },
+
+    showToast(text, level = 'info') {
+      const body = String(text ?? '').trim()
+      if (!body) return
+      set((state) => ({ toast: { id: (state.toast?.id ?? 0) + 1, text: body, level } }))
+    },
+
+    dismissToast() {
+      set({ toast: null })
     },
 
     deleteSessionFile(file) {

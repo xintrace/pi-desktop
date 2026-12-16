@@ -18,6 +18,12 @@ import type {
   ThinkingLevel
 } from '../../../shared/protocol'
 import { currentWorkspaceSlice, isMobileWeb, useAppStore, type QueuedPrompt } from '../store/app-store'
+import {
+  clipboardHasImage,
+  imageFilesFromClipboard,
+  MAX_FILES_PER_ADD,
+  readLocalFile
+} from '../lib/refs'
 import { Icon } from './Icon'
 import { ProviderIcon } from './ProviderIcon'
 import { SessionTargetBar } from './SessionTargetBar'
@@ -453,26 +459,48 @@ export function Composer(): ReactElement {
     setSuggestion(null)
   }
 
-  /** 拖入本机文件：只取真实路径，交给主进程读取 */
+  /**
+   * 拖入本机文件：有磁盘路径的交给主进程读（能拿到真实路径与大小），
+   * 拿不到路径的（浏览器、从网页里拖出的图）就地按 File 内容读，别让拖入变成没反应。
+   */
   const onDrop = (event: DragEvent<HTMLDivElement>): void => {
-    const paths = Array.from(event.dataTransfer.files ?? [])
-      .map((file) => (file as File & { path?: string }).path)
-      .filter((path): path is string => typeof path === 'string' && path.length > 0)
-    if (paths.length === 0) return
+    const dropped = Array.from(event.dataTransfer?.files ?? []).slice(0, MAX_FILES_PER_ADD)
+    if (dropped.length === 0) return
     event.preventDefault()
-    void window.pi.readRefFiles(paths).then((files) => addRefFiles(files))
+    const paths: string[] = []
+    const local: File[] = []
+    for (const file of dropped) {
+      const path = window.pi.pathForFile(file)
+      if (path) paths.push(path)
+      else local.push(file)
+    }
+    void (async () => {
+      const [fromPaths, fromFiles] = await Promise.all([
+        paths.length > 0 ? window.pi.readRefFiles(paths) : Promise.resolve([]),
+        Promise.all(local.map(readLocalFile))
+      ])
+      addRefFiles([...fromPaths, ...fromFiles])
+    })()
   }
 
-  /** 粘贴截图：剪贴板里有图片就作为引用，不再插入文本 */
+  /**
+   * 粘贴截图：剪贴板里可能有不止一张图。
+   * 优先用 paste 事件自带的文件（不需要额外权限，也能拿到全部图片），
+   * 事件里只有类型没有内容时再回落到剪贴板接口。
+   */
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
-    const hasImage = Array.from(event.clipboardData?.items ?? []).some((item) =>
-      item.type.startsWith('image/')
-    )
-    if (!hasImage) return
+    if (!clipboardHasImage(event.clipboardData)) return
     event.preventDefault()
-    void window.pi.readClipboardImage().then((file) => {
-      if (file) addRefFiles([file])
-    })
+    const pasted = imageFilesFromClipboard(event.clipboardData).slice(0, MAX_FILES_PER_ADD)
+    void (async () => {
+      if (pasted.length > 0) {
+        const files = await Promise.all(pasted.map(readLocalFile))
+        addRefFiles(files)
+        return
+      }
+      const files = await window.pi.readClipboardImages()
+      addRefFiles(files.slice(0, MAX_FILES_PER_ADD))
+    })()
   }
 
   const slashQuery = suggestion?.kind === 'slash' ? text.slice(suggestion.start + 1, suggestion.end) : ''

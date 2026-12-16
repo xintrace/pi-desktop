@@ -9,6 +9,8 @@ import {
   PolicyError,
   argsFingerprint,
   buildAlwaysGrant,
+  buildToolScopeGrant,
+  canGrantToolScope,
   commandPrefixForAlways,
   isCommandCoveredByPrefix,
   matchesAlwaysGrant,
@@ -139,6 +141,47 @@ test('dangerous tools never become session grants', async (t) => {
     }),
     null
   )
+})
+
+test('shell tools can be granted for the whole session', async (t) => {
+  const { root, workspace } = workspaceFixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  // 收窄失败的复合命令：仍然可以整类放行 bash
+  assert.equal(
+    await buildAlwaysGrant({
+      toolName: 'bash',
+      args: { command: 'npm run build && npm test' },
+      cwd: workspace
+    }),
+    null
+  )
+  assert.equal(canGrantToolScope('bash'), true)
+  assert.equal(canGrantToolScope('powershell'), true)
+  assert.equal(canGrantToolScope('write'), false)
+  assert.equal(canGrantToolScope('memory_forget'), false)
+
+  const grant = buildToolScopeGrant('bash')
+  assert.equal(grant?.kind, 'tool-scope')
+  assert.equal(grant?.key, 'tool-scope:bash')
+  // 不看参数：换一条命令、换一个工作目录都仍然命中
+  assert.equal(
+    await matchesAlwaysGrant(grant, {
+      toolName: 'bash',
+      args: { command: 'node scripts/build.mjs' },
+      cwd: workspace
+    }),
+    true
+  )
+  assert.equal(
+    await matchesAlwaysGrant(grant, {
+      toolName: 'powershell',
+      args: { command: 'Get-ChildItem' },
+      cwd: workspace
+    }),
+    false
+  )
+  assert.equal(buildToolScopeGrant('write'), null)
 })
 
 test('argument fingerprints are stable across key order', () => {

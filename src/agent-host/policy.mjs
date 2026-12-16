@@ -39,6 +39,13 @@ export const MUTATING_TOOLS = new Set(['write', 'edit', 'ast_grep_replace'])
 export const NEVER_AI_APPROVE = new Set(['memory_forget'])
 export const NEVER_ALWAYS_ALLOW = new Set(['memory_forget'])
 
+/**
+ * 命令执行类工具：参数常常无法收窄成 argv 前缀（`bash -lc "..."`、`node script.mjs`、
+ * `a && b` 这类复合命令），但用户仍可能想「本会话内这个工具后续都放行」。
+ * 这类整工具放行只在本会话内存里生效，硬拦截与工作区边界照旧。
+ */
+export const TOOL_SCOPE_GRANTABLE = new Set(['bash', 'powershell'])
+
 const MAX_PREFIX_PARTS = 16
 const MAX_PREFIX_PART_LENGTH = 256
 
@@ -278,6 +285,25 @@ export function isCommandCoveredByPrefix(command, prefix) {
   return prefix.every((part, index) => parts[index] === part)
 }
 
+/** 该工具能否被授予“本会话内整类放行” */
+export function canGrantToolScope(toolName) {
+  const name = String(toolName ?? '')
+  if (!name || NEVER_ALWAYS_ALLOW.has(name)) return false
+  return TOOL_SCOPE_GRANTABLE.has(name)
+}
+
+/** 构造整工具放行授权；不可放行的工具返回 null */
+export function buildToolScopeGrant(toolName) {
+  if (!canGrantToolScope(toolName)) return null
+  const name = String(toolName)
+  return {
+    kind: 'tool-scope',
+    key: `tool-scope:${name}`,
+    toolName: name,
+    label: name
+  }
+}
+
 export async function buildAlwaysGrant({
   toolName,
   args,
@@ -331,6 +357,8 @@ export async function buildAlwaysGrant({
 
 export async function matchesAlwaysGrant(grant, { toolName, args, cwd, protectedPaths = [] }) {
   if (!grant || grant.toolName !== toolName) return false
+  // 整类放行：只看工具名，不再看参数
+  if (grant.kind === 'tool-scope') return true
   if (grant.kind === 'command') {
     const command = typeof args?.command === 'string' ? args.command : ''
     return isCommandCoveredByPrefix(command, grant.prefix)

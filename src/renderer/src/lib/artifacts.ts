@@ -1,5 +1,8 @@
 import type { BashItem, ToolDiff, ToolItem, TurnFile, UiItem } from '../../../shared/protocol'
+import { hasArtifactEvidence } from '../../../shared/artifact-evidence'
 import { isBinaryArtifact } from './artifact-kind'
+
+export { hasArtifactEvidence }
 
 /** 会话里一个产物文件：跨轮次合并后的最终结果 */
 export interface SessionArtifact {
@@ -14,6 +17,8 @@ export interface SessionArtifact {
   lastTurn: number
   /** 二进制产物（Excel/PDF/图片等）：没有 diff，只能打开看 */
   binary: boolean
+  /** 文件字节数：没有 patch 的产物靠它显示体积 */
+  size?: number
   /** 命中 .gitignore：属于本会话产物，但不算仓库里的「变更文件」 */
   ignored: boolean
 }
@@ -25,6 +30,7 @@ interface Change {
   status: 'added' | 'modified'
   patch: string
   ignored?: boolean
+  size?: number
 }
 
 function toChange(file: TurnFile | ToolDiff): Change | null {
@@ -35,7 +41,8 @@ function toChange(file: TurnFile | ToolDiff): Change | null {
     deletions: file.deletions,
     status: file.status === 'added' ? 'added' : 'modified',
     patch: file.patch ?? '',
-    ignored: !!file.ignored
+    ignored: !!file.ignored,
+    size: 'size' in file && typeof file.size === 'number' ? file.size : undefined
   }
 }
 
@@ -55,6 +62,8 @@ export function collectArtifacts(items: UiItem[]): SessionArtifact[] {
   let toolChanges: Change[] = []
 
   const merge = (change: Change): void => {
+    // 没有内容证据的条目是旧版本按 mtime 判出来的误报：既不展示也不统计
+    if (!hasArtifactEvidence(change)) return
     const prev = map.get(change.path)
     if (!prev) {
       map.set(change.path, {
@@ -69,7 +78,12 @@ export function collectArtifacts(items: UiItem[]): SessionArtifact[] {
     prev.deletions += change.deletions
     if (change.status === 'added') prev.status = 'added'
     // 后面的 patch 覆盖前面的，展开时看到的是最终形态
-    if (change.patch) prev.patch = change.patch
+    if (change.patch) {
+      prev.patch = change.patch
+      // 拿到 patch 之后就不再是「只能打开看」的产物
+      if (!isBinaryArtifact(change.path)) prev.binary = false
+    }
+    if (typeof change.size === 'number' && change.size > 0) prev.size = change.size
     // 只要有一次判定为被忽略就保持忽略：这些文件本来就不进仓库
     if (change.ignored) prev.ignored = true
     prev.lastTurn = Math.max(prev.lastTurn, turn)

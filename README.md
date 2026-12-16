@@ -206,7 +206,10 @@ over the old one.
 ### Chat & agent
 
 - Streaming output, collapsible thinking, tool cards with input/output/duration.
-- Inline approval before dangerous tools (bash / edit / write / unknown): allow once / always in this session / deny.
+- Inline approval before dangerous tools (bash / edit / write / unknown): allow once / always in this session /
+  allow this tool from now on / deny. **Allow this tool from now on** appears for bash and powershell when the
+  command cannot be narrowed to an argv prefix (`bash -lc`, `node script.mjs`, compound commands): the rest of
+  the chat stops asking for that tool, while hard blocks and the workspace boundary still apply.
 - A permission chip next to the model and reasoning controls switches between **Ask each time**, **Auto-approve** and
   **Full access**; the choice is stored per session and every new chat starts in Ask each time.
 - Hard blocks for `rm -rf /`, `mkfs`, `dd of=/dev/*`, `sudo`, shutdown, fork bombs, etc.; writes are restricted to the workspace.
@@ -230,13 +233,15 @@ Everything you attach shows up as a removable card above the input, and is sent 
 
 - **Project files** — type `@` and pick a file, or right-click a changed file and choose “Reference in chat”.
   Sent as `@relative/path` so pi reads it itself.
-- **Local files & images** — click the `+` at the left edge of the input, or drop files onto the composer.
-  Text files are inlined as `<file name="…">`; images are attached as real image parts and shown as thumbnails.
-- **Screenshots** — paste an image into the input to attach it.
+- **Local files & images** — click the `+` at the left edge of the input (multi-select), or drop files onto the
+  composer. Text files are inlined as `<file name="…">`; images are attached as real image parts and shown as
+  thumbnails.
+- **Screenshots** — paste an image (or several at once) into the input to attach all of them. Same-named
+  screenshots are numbered (`shot.png`, `shot 2.png`); only adding the same file again is skipped.
 - **Conversation excerpts** — select text in the chat and click “Reference in chat”; it is quoted into the message.
 
 Limits: images up to 8 MB, inlined text up to 256 KB per file (larger files should be referenced with `@` instead),
-and 512 KB of inlined text per message. Anything rejected is shown on the card with the reason.
+512 KB of inlined text per message, and 12 files per add. Anything rejected is shown on the card with the reason.
 
 ### Projects & sessions
 
@@ -385,6 +390,9 @@ npm run dist       # unsigned macOS arm64 .app and .dmg in release/
 
 - Read-only tools (read / ls / grep / find, …) run without prompting.
 - bash / edit / write / unknown tools require approval.
+- Command tools (bash / powershell) also offer **allow this tool from now on**: the tool stops prompting for the
+  rest of the chat, while hard blocks (`sudo`, `rm -rf /`, …) and the write-path boundary still apply. The grant
+  lives in host memory and disappears when the chat closes.
 - Three per-session permission modes: **Ask each time** (default), **Auto-approve** (sensitive tools run without
   prompting, destructive commands are still blocked), and **Full access** (no approval and no command or path
   blocking; turning it on requires an explicit risk confirmation).

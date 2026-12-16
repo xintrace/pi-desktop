@@ -57,6 +57,7 @@ export function FilePanel({ commandPaletteOpen = false }: FilePanelProps): React
   const loadTree = useAppStore((state) => state.loadTree)
   const refreshTree = useAppStore((state) => state.refreshTree)
   const referenceFiles = useAppStore((state) => state.referenceFiles)
+  const showToast = useAppStore((state) => state.showToast)
   const quoteText = useAppStore((state) => state.quoteText)
   const width = useAppStore((state) => state.filePanelWidth)
   const setFilePanelWidth = useAppStore((state) => state.setFilePanelWidth)
@@ -231,7 +232,9 @@ export function FilePanel({ commandPaletteOpen = false }: FilePanelProps): React
             title="用编辑器打开"
             onClick={(event) => {
               event.stopPropagation()
-              void window.pi.openPath(absolutePath(entry.path))
+              void window.pi.openPath(absolutePath(entry.path)).then((error) => {
+                if (error) showToast(error, 'error')
+              })
             }}
           >
             <Icon name="external" size={11} />
@@ -413,7 +416,11 @@ export function FilePanel({ commandPaletteOpen = false }: FilePanelProps): React
                 className="icon-button"
                 type="button"
                 title="用编辑器打开"
-                onClick={() => void window.pi.openPath(absolutePath(activeFile))}
+                onClick={() => {
+                  void window.pi.openPath(absolutePath(activeFile)).then((error) => {
+                    if (error) showToast(error, 'error')
+                  })
+                }}
               >
                 <Icon name="external" size={14} />
               </button>
@@ -582,7 +589,9 @@ export function FilePanel({ commandPaletteOpen = false }: FilePanelProps): React
             <button
               type="button"
               onClick={() => {
-                void window.pi.openPath(absolutePath(menu.path))
+                void window.pi.openPath(absolutePath(menu.path)).then((error) => {
+                  if (error) showToast(error, 'error')
+                })
                 setMenu(null)
               }}
             >
@@ -593,7 +602,9 @@ export function FilePanel({ commandPaletteOpen = false }: FilePanelProps): React
           <button
             type="button"
             onClick={() => {
-              void window.pi.showInFolder(absolutePath(menu.path))
+              void window.pi.showInFolder(absolutePath(menu.path)).then((error) => {
+                if (error) showToast(error, 'error')
+              })
               setMenu(null)
             }}
           >

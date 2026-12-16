@@ -14,6 +14,7 @@ export function ArtifactsPanel(): ReactElement {
   const setMainView = useAppStore((state) => state.setMainView)
   const openFilePanel = useAppStore((state) => state.openFilePanel)
   const referenceFiles = useAppStore((state) => state.referenceFiles)
+  const showToast = useAppStore((state) => state.showToast)
   const [openPath, setOpenPath] = useState<string | null>(null)
 
   const artifacts = useMemo(() => collectArtifacts(messages), [messages])
@@ -35,6 +36,10 @@ export function ArtifactsPanel(): ReactElement {
   /** 产物里存的是绝对路径，直接交给系统即可 */
   const absolute = (path: string): string => path
 
+  /** 二进制产物没有行数，只有字节数：优先用快照记录的大小 */
+  const sizeOf = (file: { size?: number; additions: number }): number =>
+    typeof file.size === 'number' && file.size > 0 ? file.size : file.additions
+
   /**
    * 产物里的文件可能来自已经清理的 worktree，磁盘上读不到；
    * 点击路径优先在产物内展开记录的 patch，避免右侧文件面板报 ENOENT。
@@ -46,14 +51,16 @@ export function ArtifactsPanel(): ReactElement {
     }
     // 二进制产物（Excel/PDF）在文件面板里也读不出内容，直接交给系统应用
     if (file.binary) {
-      void window.pi.openPath(absolute(file.path))
+      openWithEditor(file.path)
       return
     }
     openFilePanel(file.path)
   }
 
   const openWithEditor = (path: string): void => {
-    void window.pi.openPath(absolute(path))
+    void window.pi.openPath(absolute(path)).then((error) => {
+      if (error) showToast(error, 'error')
+    })
   }
 
   if (sessionLoading) {
@@ -115,7 +122,7 @@ export function ArtifactsPanel(): ReactElement {
               {file.ignored ? <span className="tag is-muted">已忽略</span> : null}
               {/* 二进制产物没有行号概念，显示大小比显示「+字节数」有意义 */}
               {file.binary ? (
-                <span className="artifact-size">{formatBytes(file.additions)}</span>
+                <span className="artifact-size">{formatBytes(sizeOf(file))}</span>
               ) : (
                 <>
                   <span className="diff-add">+{file.additions}</span>
@@ -145,7 +152,11 @@ export function ArtifactsPanel(): ReactElement {
                 className="artifact-ref"
                 type="button"
                 title="在 Finder 中显示"
-                onClick={() => void window.pi.showInFolder(absolute(file.path))}
+                onClick={() => {
+                  void window.pi.showInFolder(absolute(file.path)).then((error) => {
+                    if (error) showToast(error, 'error')
+                  })
+                }}
               >
                 <Icon name="folder" size={11} />
               </button>

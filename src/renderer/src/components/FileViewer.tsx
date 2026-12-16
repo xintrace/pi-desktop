@@ -3,6 +3,7 @@ import type { CodeFold, FilePreview } from '../../../shared/protocol'
 import { computeFolds, isFoldable } from '../lib/folds'
 import { highlightCode, languageOf } from '../lib/highlight'
 import { absolutePreviewPath, isHtmlPreviewPath } from '../lib/web-preview'
+import { directoryOf } from '../lib/file-link'
 import { Icon } from './Icon'
 import { Markdown } from './Markdown'
 
@@ -223,6 +224,7 @@ export function FileViewer({
         <div className="file-markdown" data-no-i18n>
           <Markdown
             text={content}
+            baseDirectory={directoryOf(absolutePreviewPath(preview.path, workspaceRoot))}
             imageBasePath={
               window.pi.runtime === 'web'
                 ? absolutePreviewPath(preview.path, workspaceRoot)

@@ -32,6 +32,7 @@ import {
 } from '../main/git'
 import { initMarket, marketCatalog } from '../main/market'
 import { listAvailableOpeners, openWithApp } from '../main/openers'
+import { expandPath } from '../main/path-expand'
 import { scratchWorkspacePath } from '../main/scratch'
 import { acceptsCommands, resolveChannel, type RoutingContext } from '../main/command-routing'
 import { listDirectories } from '../main/directory-browse'
@@ -1047,9 +1048,10 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
 
     if (path === '/api/open-path' && method === 'POST') {
       const input = await readJson<{ path?: unknown }>(req)
-      const candidate = typeof input.path === 'string' ? resolve(input.path) : ''
+      // 会话里的路径可能是 `~/x`，入口处统一展开，与桌面端保持一致
+      const candidate = typeof input.path === 'string' ? resolve(expandPath(input.path)) : ''
       if (!candidate || !existsSync(candidate)) {
-        sendJson(res, 400, { error: '文件不存在' })
+        sendJson(res, 400, { error: `找不到文件：${candidate || String(input.path ?? '')}` })
         return
       }
       if (!insideAllowedRoot(candidate)) {
@@ -1137,9 +1139,9 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
 
     if (path === '/api/show-in-folder' && method === 'POST') {
       const input = await readJson<{ path?: unknown }>(req)
-      const candidate = typeof input.path === 'string' ? resolve(input.path) : ''
+      const candidate = typeof input.path === 'string' ? resolve(expandPath(input.path)) : ''
       if (!candidate || !existsSync(candidate)) {
-        sendJson(res, 400, { error: '文件不存在' })
+        sendJson(res, 400, { error: `找不到文件：${candidate || String(input.path ?? '')}` })
         return
       }
       if (!insideAllowedRoot(candidate)) {

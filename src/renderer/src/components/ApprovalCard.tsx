@@ -63,6 +63,16 @@ export function ApprovalCard({
             {request.alwaysLabel ?? '本会话内始终允许'}
           </button>
         ) : null}
+        {request.canAllowTool ? (
+          <button
+            className="btn btn-ghost"
+            type="button"
+            title="本会话内这个工具的后续调用都不再询问；硬拦截仍然生效"
+            onClick={() => decide(request.requestId, 'always-tool', active ?? undefined)}
+          >
+            {request.toolAllowLabel ?? '后续都允许'}
+          </button>
+        ) : null}
         <button className="btn btn-primary" type="button" onClick={() => decide(request.requestId, 'once', active ?? undefined)}>
           允许一次
         </button>

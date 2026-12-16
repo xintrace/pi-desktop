@@ -575,6 +575,12 @@ export interface TurnFile {
   patch: string
   /** 命中 .gitignore：仍算产物（会展示在产物面板），但不计入「变更文件」 */
   ignored?: boolean
+  /**
+   * 文件字节数。来自文件快照的产物（脚本生成的 Excel/PDF）没有 patch，
+   * 只有这个数能证明它确实变了——没有 patch 也没有大小的条目是旧版本
+   * 留下的误报（只比了 mtime），界面按噪音丢弃。
+   */
+  size?: number
 }
 
 export type PlanStepStatus = 'pending' | 'in_progress' | 'completed'
@@ -801,6 +807,15 @@ export interface ContextInjection {
 
 export type UiItem = UserItem | AssistantItem | ToolItem | TurnItem | NoticeItem | BashItem
 
+/**
+ * 审批结论：
+ * - once：只放行这一次
+ * - always：按收窄后的范围放行（命令前缀 / 单文件 / 相同参数）
+ * - always-tool：本会话内该工具的后续调用全部放行
+ * - deny：拒绝
+ */
+export type ApprovalDecision = 'once' | 'always' | 'always-tool' | 'deny'
+
 export interface ApprovalRequest {
   requestId: string
   toolCallId: string
@@ -810,6 +825,10 @@ export interface ApprovalRequest {
   canAlwaysAllow?: boolean
   /** 收窄后的完整按钮文案；不能收窄时为空 */
   alwaysLabel?: string
+  /** 该请求能否整类放行：本会话内这个工具的后续调用都不再询问 */
+  canAllowTool?: boolean
+  /** 整类放行按钮的文案 */
+  toolAllowLabel?: string
   at: number
 }
 
@@ -890,7 +909,7 @@ export type HostCommand =
   | { type: 'set-model'; provider: string; modelId: string }
   | { type: 'set-thinking'; level: ThinkingLevel }
   | { type: 'set-permission'; mode: PermissionMode }
-  | { type: 'approval'; requestId: string; decision: 'once' | 'always' | 'deny' }
+  | { type: 'approval'; requestId: string; decision: ApprovalDecision }
   | { type: 'set-session-name'; name: string }
   | { type: 'settings-snapshot' }
   | { type: 'set-mcp-enabled'; name: string; enabled: boolean; scope: 'global' | 'project' }
@@ -1052,7 +1071,7 @@ export type HostEvent =
       at: number
     }
   | ({ type: 'approval-required' } & Omit<ApprovalRequest, 'at'>)
-  | { type: 'approval-resolved'; requestId: string; decision: 'once' | 'always' | 'deny' }
+  | { type: 'approval-resolved'; requestId: string; decision: ApprovalDecision }
   | { type: 'working-state'; plan: PlanState | null; todos: TodoState | null }
   | { type: 'context-checkpoint'; checkpoint: ContextCheckpoint | null }
   | { type: 'subagents-changed'; runId?: string; state?: string }
@@ -1197,8 +1216,14 @@ export interface PiBridge {
   pickRefFiles(): Promise<RefFileData[]>
   /** 读取拖入或粘贴的本机文件 */
   readRefFiles(paths: string[]): Promise<RefFileData[]>
-  /** 从剪贴板读取图片（截图粘贴） */
-  readClipboardImage(): Promise<RefFileData | null>
+  /** 从剪贴板读取全部图片（截图粘贴，可一次粘贴多张） */
+  readClipboardImages(): Promise<RefFileData[]>
+  /**
+   * 拖入的 File 对应的磁盘路径。
+   * Electron 从 32 起不再给 File 挂 path 属性，只能让主进程侧用 webUtils 换；
+   * 浏览器运行时没有本地路径，返回空串。
+   */
+  pathForFile(file: File): string
   /** 读取项目目录的 git 状态：是否仓库、当前分支、本地分支 */
   gitInfo(path: string): Promise<GitRepoInfo>
   /** 为项目创建 git 工作树，返回新目录 */
