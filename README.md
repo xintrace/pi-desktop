@@ -9,7 +9,7 @@ it. macOS · Electron · React · TypeScript.
 
 Latest release: **[v20261208155106.0.0](https://github.com/yixin2021/pi-harness/releases/tag/v20261208155106.0.0)** (macOS arm64, unsigned).
 
-![Pi Desktop](docs/screenshots/en-home-20261210222210.png)
+![Pi Desktop](docs/screenshots/en-home-20261216122142.png)
 
 ## What is this
 
@@ -77,14 +77,14 @@ Cloudflare Quick Tunnel adds a temporary HTTPS address for access outside the lo
 domain or router configuration.
 
 <p align="center">
-  <img src="docs/screenshots/en-mobile-20261208155924.png" width="360" alt="Pi Desktop mobile browser interface">
+  <img src="docs/screenshots/en-mobile-20261216122142.png" width="360" alt="Pi Desktop mobile browser interface">
 </p>
 
 ## Web app
 
 The same interface can run as a standalone web server without launching Electron, reusing the existing
 agent host, workspaces, sessions, settings, plugins, MCP, subagents and file tooling. The web skin uses a
-white canvas, light sidebar, hairline borders and blue accent.
+white canvas, light sidebar, hairline borders and a neutral black accent.
 
 The web app keeps only the file panel. Opening the right sidebar shows the project tree directly. The
 embedded terminal and built-in browser are not exposed on the web. HTTP(S) links and HTML file previews
@@ -210,6 +210,9 @@ over the old one.
   allow this tool from now on / deny. **Allow this tool from now on** appears for bash and powershell when the
   command cannot be narrowed to an argv prefix (`bash -lc`, `node script.mjs`, compound commands): the rest of
   the chat stops asking for that tool, while hard blocks and the workspace boundary still apply.
+  File writes (edit / write) are no longer confirmed file by file: **Allow all writes in this workspace** stops
+  asking for the rest of the chat, while writes stay limited to the current workspace and protected config
+  directories are still refused.
 - A permission chip next to the model and reasoning controls switches between **Ask each time**, **Auto-approve** and
   **Full access**; the choice is stored per session and every new chat starts in Ask each time.
 - Hard blocks for `rm -rf /`, `mkfs`, `dd of=/dev/*`, `sudo`, shutdown, fork bombs, etc.; writes are restricted to the workspace.
@@ -249,9 +252,10 @@ Limits: images up to 8 MB, inlined text up to 256 KB per file (larger files shou
 - **Built-in default workspace**: `~/.pi/desktop-workspace`, not tied to any project — handy for quick
   questions, drafts and experiments. It sits at the bottom of the sidebar, has no
   “remove from list” action, and never mixes into your project list.
-- **Pick where a new chat lands**: the breadcrumb above the composer selects the default workspace,
-  a project, or “follow the current project”; for git repositories you can also pick a branch and
-  tick `worktree` to start the chat inside a new git worktree.
+- **New chats follow the project you are viewing**: switch projects and the next chat starts in the
+  one on screen. The breadcrumb's project menu switches projects directly (the tick marks the project
+  you are in) instead of pinning a separate landing directory. For git repositories you can also pick
+  a branch and tick `worktree` to start the chat inside a new git worktree.
 - **Reorder projects by dragging**: drag a project row onto a new position; the order is saved and
   survives a restart. The default workspace stays pinned at the bottom and is not draggable.
 - Hover a project in the sidebar for a `+` that starts a chat in that project.
@@ -354,7 +358,9 @@ The app also covers:
 
 - **Turn files** — every file touched in a turn, plus `@` references.
 - **File panel** — right-side tabs for diffs, files and previews.
-- **Session actions** — rename, branch, archive and delete from the sidebar.
+- **Session actions** — rename, smart rename, branch, archive and delete from the sidebar. Smart rename
+  asks the model for a short title from the chat's user and assistant text only, so tool output and
+  paths never leak into it.
 - **Quote selection** — select text in a reply and quote it into the next message.
 - **Models** — per-vendor model list with logos and reasoning levels.
 - **MCP** — paste any common MCP config format and it is normalized for you.
@@ -395,11 +401,15 @@ npm run dist       # unsigned macOS arm64 .app and .dmg in release/
   lives in host memory and disappears when the chat closes.
 - Three per-session permission modes: **Ask each time** (default), **Auto-approve** (sensitive tools run without
   prompting, destructive commands are still blocked), and **Full access** (no approval and no command or path
-  blocking; turning it on requires an explicit risk confirmation).
+  blocking; turning it on requires an explicit risk confirmation). The picker marks the setting as chat-scoped and
+  tags Full access as risky.
 - Destructive commands are hard-blocked; writes must stay inside the workspace.
 - Blocks and approvals are returned to the model and shown in the conversation.
 - Referenced local files are read by the main process only when you attach them; nothing outside the
   paths you pick is read.
+- File links in a chat open anywhere on the machine when the request comes from this computer (skill
+  docs and sibling projects included); the web client opened over LAN or the internet is still limited
+  to the workspace, recent projects, `~/.pi` and the app data directory.
 
 ## Architecture
 
