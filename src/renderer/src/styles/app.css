@@ -728,6 +728,7 @@ body.is-sidebar-resizing {
   font-family: var(--font-mono);
 }
 .header-actions {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -6012,14 +6013,35 @@ body.is-sidebar-resizing {
   background: var(--plan-accent);
   animation: pulse-dot 1.4s ease-in-out infinite;
 }
+.header-view {
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+.header-view-button {
+  position: relative;
+}
+.header-view-button.is-open {
+  background: var(--active);
+  color: var(--label-1);
+}
+.header-view-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse-dot 1.4s ease-in-out infinite;
+}
 /*
- * 视图便签卡固定在会话框（.chat-main）右上角，右侧边栏开合时不会跟着移动。
+ * 视图便签卡由顶栏「⋯」按钮展开，收起时默认不占位。
  * 当前项是浅灰实心胶囊而不是左侧竖条。
  */
 .header-view-menu {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  top: calc(100% + 8px);
+  right: 0;
   z-index: 60;
   min-width: 216px;
   display: flex;
@@ -6099,6 +6121,10 @@ body.is-sidebar-resizing {
 /* 宽屏时「对话 / 轨迹」已经在分段控件里，菜单不必再列一遍；窄屏才出现 */
 @media (min-width: 1181px) {
   .header-view-menu button[data-primary='true'] {
+    display: none;
+  }
+  /* 轨迹正在跑：宽屏由分段控件上的圆点提示，菜单按钮不用再点一次 */
+  .header-view-dot.is-trace-only {
     display: none;
   }
 }

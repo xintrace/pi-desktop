@@ -66,7 +66,7 @@ const MOBILE_THEME_ICONS: Record<ThemeMode, string> = {
   dark: 'moon'
 }
 
-function ViewMenuCard(): ReactElement {
+function ViewMenuCard({ onSelect }: { onSelect: () => void }): ReactElement {
   const { session } = useWorkspace()
   const filePanelOpen = useAppStore((state) => state.panelState().open)
   const sidePanelView = useAppStore((state) => state.panelState().view)
@@ -125,8 +125,7 @@ function ViewMenuCard(): ReactElement {
     count: view.id === 'artifacts' ? artifactCount : undefined
   }))
 
-  // 新会话还没有落盘，不显示视图便签卡；轨迹视图头部自带切换控件，便签卡会挡住它
-  if (!session || session.draft || mainView === 'trace') return <></>
+  if (!session || session.draft) return <></>
 
   return (
     <div className="header-view-menu" role="menu">
@@ -138,7 +137,10 @@ function ViewMenuCard(): ReactElement {
           role="menuitemradio"
           aria-checked={isMenuViewActive(view.id)}
           data-primary={view.primary ? 'true' : undefined}
-          onClick={() => openMenuView(view.id)}
+          onClick={() => {
+            openMenuView(view.id)
+            onSelect()
+          }}
         >
           <Icon name={view.icon} size={14} />
           <span className="header-view-label">{view.label}</span>
@@ -169,6 +171,18 @@ function Header(): ReactElement {
   const traceRunning = useAppStore((state) =>
     state.active ? (currentWorkspaceSlice(state)?.trace ?? []).some((item) => item.running) : false
   )
+  const subagentRunning = useAppStore((state) =>
+    state.active
+      ? (currentWorkspaceSlice(state)?.trace ?? []).some((item) => item.kind === 'subagent' && item.running)
+      : false
+  )
+  const [viewMenuOpen, setViewMenuOpen] = useState(false)
+  const canShowViewMenu = Boolean(session && !session.draft)
+
+  useEffect(() => {
+    if (!canShowViewMenu) setViewMenuOpen(false)
+  }, [canShowViewMenu])
+
   const firstUser = messages.find((item) => item.kind === 'user')
   const fallback = firstUser && firstUser.kind === 'user' ? firstUser.text.replace(/\s+/g, ' ') : '新会话'
   const title = session?.name || (fallback.length > 42 ? `${fallback.slice(0, 42)}…` : fallback)
@@ -226,6 +240,27 @@ function Header(): ReactElement {
             <Icon name="globe" size={18} />
           </button>
         )}
+        {canShowViewMenu ? (
+          <div className="header-view">
+            <button
+              className={`icon-button header-view-button ${viewMenuOpen ? 'is-open' : ''}`}
+              type="button"
+              title={viewMenuOpen ? '收起视图菜单' : '切换视图'}
+              aria-label={viewMenuOpen ? '收起视图菜单' : '切换视图'}
+              aria-haspopup="menu"
+              aria-expanded={viewMenuOpen}
+              onClick={() => setViewMenuOpen((open) => !open)}
+            >
+              <Icon name="more" size={16} />
+              {subagentRunning ? (
+                <span className="header-view-dot" />
+              ) : traceRunning ? (
+                <span className="header-view-dot is-trace-only" />
+              ) : null}
+            </button>
+            {viewMenuOpen ? <ViewMenuCard onSelect={() => setViewMenuOpen(false)} /> : null}
+          </div>
+        ) : null}
         <button
           className={`icon-button header-side-panel-button ${filePanelOpen ? 'is-active' : ''}`}
           type="button"
@@ -492,8 +527,6 @@ export default function App(): ReactElement {
               ) : (
                 <ChatView />
               )}
-              {/* 常驻视图便签卡：固定在会话框右上角，不随右侧边栏开合移动 */}
-              <ViewMenuCard />
             </div>
             <FilePanel commandPaletteOpen={commandOpen} />
           </div>
