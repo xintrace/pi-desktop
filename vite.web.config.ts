@@ -5,7 +5,14 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   root: resolve(__dirname, 'src/renderer'),
   base: '/',
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      // 与桌面端共用同一份 index.html，只在 web 构建时改标签页标题
+      name: 'pi-web-title',
+      transformIndexHtml: (html) => html.replace(/<title>[^<]*<\/title>/, '<title>pi-web</title>')
+    }
+  ],
   resolve: {
     alias: {
       '@shared': resolve(__dirname, 'src/shared'),

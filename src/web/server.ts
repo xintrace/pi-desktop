@@ -272,7 +272,7 @@ function loginPage(error?: string): string {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   ${WEB_ICON_LINK}
-  <title>Pi Desktop</title>
+  <title>pi-web</title>
   <style>
     :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
     * { box-sizing: border-box; }

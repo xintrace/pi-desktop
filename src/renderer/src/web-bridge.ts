@@ -78,7 +78,7 @@ function webMobileAccessInfo(): MobileAccessInfo {
 export function installWebBridge(): void {
   if (window.pi) return
   document.documentElement.dataset.runtime = 'web'
-  document.title = 'Pi Desktop'
+  document.title = 'pi-web'
 
   const hostListeners = new Set<(envelope: HostEnvelope) => void>()
   const notifyClickListeners = new Set<(target: NotifyTarget) => void>()
@@ -395,7 +395,7 @@ export function installWebBridge(): void {
       return () => notifyClickListeners.delete(listener)
     },
     setBadgeCount(count: number): void {
-      document.title = count > 0 ? `(${count}) Pi Desktop` : 'Pi Desktop'
+      document.title = count > 0 ? `(${count}) pi-web` : 'pi-web'
     },
     async checkForUpdates() {
       const info = await api<{ version: string }>('/api/info')
