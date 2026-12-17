@@ -27,6 +27,7 @@ type Tab =
   | 'shortcuts'
   | 'models'
   | 'skills'
+  | 'subagents'
   | 'plugin-manage'
   | 'plugin-market'
   | 'mcp'
@@ -41,6 +42,7 @@ const TABS: Array<{ id: Tab; label: string; icon: string }> = [
   { id: 'shortcuts', label: '快捷键', icon: 'command' },
   { id: 'models', label: '模型', icon: 'cpu' },
   { id: 'skills', label: '技能', icon: 'book' },
+  { id: 'subagents', label: '子代理', icon: 'users' },
   { id: 'mcp', label: 'MCP', icon: 'plug' },
   { id: 'context', label: '上下文', icon: 'database' },
   { id: 'archive', label: '归档', icon: 'archive' },
@@ -49,6 +51,19 @@ const TABS: Array<{ id: Tab; label: string; icon: string }> = [
 
 /** 插件页不显示在设置导航里，但仍是合法页签 */
 const PLUGIN_TABS: Tab[] = ['plugin-manage', 'plugin-market']
+
+const SUBAGENT_TOOL_OPTIONS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']
+
+const SUBAGENT_THINKING_OPTIONS = [
+  { value: '', label: '跟随父会话' },
+  { value: 'off', label: '不启用' },
+  { value: 'minimal', label: '极简' },
+  { value: 'low', label: '低' },
+  { value: 'medium', label: '中' },
+  { value: 'high', label: '高' },
+  { value: 'xhigh', label: '极高' },
+  { value: 'max', label: '最高' }
+]
 
 function openPath(path?: string): void {
   if (path) void window.pi.openPath(path)
@@ -320,7 +335,7 @@ function ContextTab(): ReactElement {
   )
 }
 
-function GeneralTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
+function GeneralTab(): ReactElement {
   const locale = useAppStore((state) => state.locale)
   const setLocale = useAppStore((state) => state.setLocale)
   const notificationsEnabled = useAppStore((state) => state.notificationsEnabled)
@@ -650,13 +665,6 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
   }
 
   const openAddProvider = (): void => openProviderLogin()
-
-  const openCustomProvider = (): void => {
-    setAddProviderMode('custom')
-    setAuthProviderId('')
-    setProviderQuery('')
-    setShowNewProvider(true)
-  }
 
   const loginSelectedProvider = (authType: 'oauth' | 'api_key'): void => {
     if (!selectedAuthProvider) return
@@ -1578,6 +1586,307 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
         })}
         {snapshot.providers.length === 0 ? (
           <Empty icon="cpu" title="没有供应商" text="点击上方“添加供应商”，即可同时创建供应商和首个模型。" />
+        ) : null}
+      </div>
+    </>
+  )
+}
+
+function SubagentsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
+  const reloadSession = useAppStore((state) => state.reloadSession)
+  const addSubagent = useAppStore((state) => state.addSubagent)
+  const busy = useAppStore((state) => state.settingsBusy)
+  const subagents = snapshot.subagents
+  const [showAdd, setShowAdd] = useState(false)
+  const emptyForm = {
+    name: '',
+    description: '',
+    prompt: '',
+    auto: true,
+    tools: ['read', 'grep', 'find', 'ls'] as string[],
+    inheritSkills: false,
+    inheritProjectContext: false,
+    model: '',
+    thinking: '',
+    async: false
+  }
+  const [form, setForm] = useState(emptyForm)
+
+  const toggleTool = (tool: string): void => {
+    setForm((prev) => ({
+      ...prev,
+      tools: prev.tools.includes(tool)
+        ? prev.tools.filter((item) => item !== tool)
+        : [...prev.tools, tool]
+    }))
+  }
+
+  const submit = (): void => {
+    if (!form.name.trim()) return
+    addSubagent({
+      name: form.name.trim(),
+      description: form.description.trim() || undefined,
+      tools: form.tools,
+      auto: form.auto,
+      inheritSkills: form.inheritSkills,
+      inheritProjectContext: form.inheritProjectContext,
+      model: form.model.trim() || undefined,
+      thinking: form.thinking || undefined,
+      async: form.async,
+      prompt: form.prompt.trim() || undefined
+    })
+    setForm(emptyForm)
+    setShowAdd(false)
+  }
+
+  return (
+    <>
+      <SectionHead
+        title="子代理"
+        hint="子代理预设；内置项来自随包附带的 pi-subagents，同名用户/项目配置优先级更高"
+        action={
+          <div className="settings-actions">
+            <button className="settings-ghost" type="button" onClick={() => setShowAdd(true)}>
+              添加子代理
+            </button>
+            <button className="settings-ghost" type="button" onClick={reloadSession}>
+              重载会话
+            </button>
+          </div>
+        }
+      />
+
+      {showAdd ? (
+        <div
+          className="modal-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setShowAdd(false)
+          }}
+        >
+          <div className="modal add-modal" role="dialog" aria-label="添加子代理">
+            <div className="modal-head">
+              <span className="modal-title">添加子代理</span>
+              <button className="icon-button" type="button" title="关闭" onClick={() => setShowAdd(false)}>
+                <Icon name="x" size={14} />
+              </button>
+            </div>
+            <div className="add-modal-body">
+              <div className="settings-add-panel subagent-form">
+                <div className="settings-form-grid">
+                  <input
+                    className="settings-input"
+                    placeholder="名称（slug），如 reviewer"
+                    value={form.name}
+                    onChange={(event) => setForm({ ...form, name: event.target.value })}
+                  />
+                  <input
+                    className="settings-input is-wide"
+                    placeholder="一句话描述（模型据此选择子代理）"
+                    value={form.description}
+                    onChange={(event) => setForm({ ...form, description: event.target.value })}
+                  />
+                  <textarea
+                    className="settings-textarea is-wide"
+                    rows={5}
+                    placeholder="系统指令（Markdown）"
+                    value={form.prompt}
+                    onChange={(event) => setForm({ ...form, prompt: event.target.value })}
+                  />
+                </div>
+
+                <div className="subagent-section">
+                  <div className="subagent-label">工具模式</div>
+                  <div className="subagent-options">
+                    <label className="subagent-option">
+                      <input
+                        className="subagent-checkbox"
+                        type="radio"
+                        name="subagent-tool-mode"
+                        checked={form.auto}
+                        onChange={() => setForm({ ...form, auto: true })}
+                      />
+                      <span>自动（内置工具 + 按需搜索）</span>
+                    </label>
+                    <label className="subagent-option">
+                      <input
+                        className="subagent-checkbox"
+                        type="radio"
+                        name="subagent-tool-mode"
+                        checked={!form.auto}
+                        onChange={() => setForm({ ...form, auto: false })}
+                      />
+                      <span>手动选择</span>
+                    </label>
+                  </div>
+                  {form.auto ? (
+                    <div className="settings-row-sub">
+                      自动挂载内置工具（read、bash、edit、write、grep、find、ls），扩展工具由子代理用 find_tools 搜索、use_tools 激活。
+                    </div>
+                  ) : null}
+                </div>
+
+                {form.auto ? null : (
+                  <div className="subagent-section">
+                    <div className="subagent-label">工具</div>
+                    <div className="subagent-options">
+                      {SUBAGENT_TOOL_OPTIONS.map((tool) => (
+                        <label className="subagent-option" key={tool}>
+                          <input
+                            className="subagent-checkbox"
+                            type="checkbox"
+                            checked={form.tools.includes(tool)}
+                            onChange={() => toggleTool(tool)}
+                          />
+                          <span className="mono">{tool}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="subagent-section">
+                  <div className="subagent-label">资源</div>
+                  <div className="subagent-options">
+                    <label className="subagent-option">
+                      <input
+                        className="subagent-checkbox"
+                        type="checkbox"
+                        checked={form.inheritSkills}
+                        onChange={(event) => setForm({ ...form, inheritSkills: event.target.checked })}
+                      />
+                      <span>继承父会话技能</span>
+                    </label>
+                    <label className="subagent-option">
+                      <input
+                        className="subagent-checkbox"
+                        type="checkbox"
+                        checked={form.inheritProjectContext}
+                        onChange={(event) => setForm({ ...form, inheritProjectContext: event.target.checked })}
+                      />
+                      <span>继承项目上下文</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="subagent-grid3">
+                  <label className="subagent-field">
+                    <span className="subagent-label">指定模型</span>
+                    <input
+                      className="settings-input"
+                      placeholder="provider/model（留空跟随父会话）"
+                      value={form.model}
+                      onChange={(event) => setForm({ ...form, model: event.target.value })}
+                    />
+                  </label>
+                  <label className="subagent-field">
+                    <span className="subagent-label">思考级别</span>
+                    <select
+                      className="settings-input subagent-select"
+                      value={form.thinking}
+                      onChange={(event) => setForm({ ...form, thinking: event.target.value })}
+                    >
+                      {SUBAGENT_THINKING_OPTIONS.map((option) => (
+                        <option key={option.value || 'inherit'} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="subagent-options subagent-toggles">
+                  <label className="subagent-option">
+                    <input
+                      className="subagent-checkbox"
+                      type="checkbox"
+                      checked={form.async}
+                      onChange={(event) => setForm({ ...form, async: event.target.checked })}
+                    />
+                    <span>默认在后台运行</span>
+                  </label>
+                </div>
+
+                <div className="settings-form-footer">
+                  <p className="settings-form-hint">
+                    写入 ~/.pi/agent/agents/&lt;name&gt;.md；同名配置不会被覆盖。
+                  </p>
+                  <button
+                    className="settings-button"
+                    type="button"
+                    disabled={busy || !form.name.trim()}
+                    onClick={submit}
+                  >
+                    {busy ? '创建中…' : '创建子代理'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="settings-subhead">配置文件 · {subagents.profiles.length}</div>
+      <div className="settings-list">
+        {subagents.profiles.map((profile) => (
+          <div className="settings-row" key={profile.path}>
+            <div className="settings-row-main">
+              <div className="settings-row-title">
+                <span className="mono">{profile.name}</span>
+                <span className="tag">
+                  {profile.scope === 'project' ? '项目' : profile.scope === 'builtin' ? '内置' : '全局'}
+                </span>
+                {profile.auto ? <span className="tag">自动</span> : null}
+                {profile.model ? <span className="tag mono">{profile.model}</span> : null}
+              </div>
+              <div className="settings-row-sub">{profile.description || '没有描述'}</div>
+              <div className="settings-row-meta">
+                <span>
+                  <span className="meta-label">工具</span>{' '}
+                  {profile.auto
+                    ? '内置工具 + 按需搜索'
+                    : profile.tools.length > 0
+                      ? profile.tools.join(', ')
+                      : '无'}
+                </span>
+                {profile.inheritSkills ? <span>技能</span> : null}
+                {profile.inheritProjectContext ? <span>项目上下文</span> : null}
+                {profile.async ? <span>后台</span> : null}
+                {profile.thinking ? (
+                  <span>
+                    <span className="meta-label">思考</span> {profile.thinking}
+                  </span>
+                ) : null}
+              </div>
+              <div className="settings-row-path mono">{shortPath(profile.path)}</div>
+            </div>
+            <button className="settings-ghost" type="button" onClick={() => openPath(profile.path)}>
+              打开
+            </button>
+          </div>
+        ))}
+        {subagents.profiles.length === 0 ? (
+          <Empty
+            icon="users"
+            title="还没有子代理配置"
+            text="在 ~/.pi/agent/agents 或项目的 .pi/agents 下放一个带 frontmatter 的 .md 配置。"
+          />
+        ) : null}
+      </div>
+
+      <div className="settings-subhead">当前可用工具 · {snapshot.subagentTools.length}</div>
+      <div className="settings-list">
+        {snapshot.subagentTools.map((tool) => (
+          <div className="settings-row" key={tool.name}>
+            <div className="settings-row-main">
+              <div className="settings-row-title mono">{tool.name}</div>
+              <div className="settings-row-sub">{tool.description || '没有描述'}</div>
+            </div>
+          </div>
+        ))}
+        {snapshot.subagentTools.length === 0 ? (
+          <div className="settings-muted">
+            当前会话没有 agent 类工具。安装提供 subagent 工具的扩展后，重载会话即可使用。
+          </div>
         ) : null}
       </div>
     </>
@@ -2963,7 +3272,7 @@ export function SettingsPanel(): ReactElement | null {
               {!settings && !loading ? <div className="settings-loading">没有可用的配置信息</div> : null}
               {settings ? (
                 <>
-                  {tab === 'general' ? <GeneralTab snapshot={settings} /> : null}
+                  {tab === 'general' ? <GeneralTab /> : null}
                   {tab === 'appearance' ? <AppearanceSettings /> : null}
                   {tab === 'remote' && window.pi.runtime === 'desktop' ? (
                     <RemoteAccessSettings />
@@ -2971,6 +3280,7 @@ export function SettingsPanel(): ReactElement | null {
                   {tab === 'shortcuts' ? <ShortcutsTab /> : null}
                   {tab === 'models' ? <ModelsTab snapshot={settings} /> : null}
                   {tab === 'skills' ? <SkillsTab snapshot={settings} /> : null}
+                  {tab === 'subagents' ? <SubagentsTab snapshot={settings} /> : null}
                   {tab === 'plugin-manage' ? <PluginManageTab snapshot={settings} /> : null}
                   {tab === 'plugin-market' ? <PluginMarketTab /> : null}
                   {tab === 'mcp' ? <McpTab snapshot={settings} /> : null}
