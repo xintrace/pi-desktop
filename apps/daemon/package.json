@@ -1,0 +1,41 @@
+{
+  "name": "@pi-harness/daemon",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./session-event-store": "./src/storage/session-event-store.ts"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "PI_HARNESS_DATABASE_PATH=../../.pi-harness/harness.sqlite tsx watch --env-file-if-exists=../../.env src/bootstrap.ts",
+    "start": "node --import tsx --env-file-if-exists=../../.env dist/bootstrap.js",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "catalog:",
+    "@fastify/cors": "catalog:",
+    "@fastify/static": "catalog:",
+    "@huggingface/transformers": "catalog:",
+    "@pi-harness/agent-runtime": "workspace:*",
+    "@pi-harness/computer-use": "workspace:*",
+    "@pi-harness/memory": "workspace:*",
+    "@pi-harness/policy": "workspace:*",
+    "@pi-harness/providers": "workspace:*",
+    "@pi-harness/sandbox": "workspace:*",
+    "@pi-harness/tools": "workspace:*",
+    "es-toolkit": "catalog:",
+    "fastify": "catalog:",
+    "pino": "catalog:",
+    "tsx": "catalog:",
+    "typebox": "catalog:",
+    "diff": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}
