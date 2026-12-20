@@ -81,8 +81,6 @@ const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
   beforeLoad: async () => {
-    const authSession = await fetchCurrentAuthSession();
-    if (!authSession.authenticated) throw redirect({ replace: true, to: "/login" });
     const sessions = await queryClient.fetchQuery(sessionListQueryOptions());
     const session = sessions[0];
     if (!session) throw redirect({ replace: true, to: "/new" });
@@ -180,16 +178,6 @@ const mcpOAuthResultRoute = createRoute({
 const chatLayoutRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: "chat",
-  beforeLoad: async () => {
-    const session = await queryClient.ensureQueryData({
-      ...authSessionQueryOptions(),
-      staleTime: Number.POSITIVE_INFINITY,
-    });
-
-    if (!session.authenticated) {
-      throw redirect({ replace: true, to: "/login" });
-    }
-  },
   component: ChatLayout,
 });
 

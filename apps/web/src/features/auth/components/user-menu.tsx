@@ -24,7 +24,49 @@ export function UserMenu({ onSettings }: { onSettings: () => void }) {
   });
 
   if (!sessionQuery.data?.authenticated) {
-    return null;
+    return (
+      <Dropdown>
+        <Dropdown.Trigger
+          aria-label="打开菜单"
+          className="flex items-center gap-3 text-left"
+          style={{ transform: "none" }}
+        >
+          {({ isPressed }) => (
+            <div className="flex items-center gap-3 px-1 py-1">
+              <Avatar
+                className={dropdownStyles.trigger({ className: "size-9 shrink-0" })}
+                data-pressed={isPressed}
+              >
+                <Avatar.Fallback>
+                  <img alt="" className="size-full object-cover" src="/images/blue-avatar.jpg" />
+                </Avatar.Fallback>
+              </Avatar>
+              <span
+                className="min-w-0 truncate text-sm font-medium text-foreground"
+                data-sidebar="label"
+              >
+                本地用户
+              </span>
+            </div>
+          )}
+        </Dropdown.Trigger>
+        <Dropdown.Popover placement="top start">
+          <Dropdown.Menu
+            aria-label="本地操作"
+            onAction={(key) => {
+              if (key === "settings") {
+                onSettings();
+              }
+            }}
+          >
+            <Dropdown.Item id="settings" textValue="设置">
+              <Settings className="size-4 text-muted" />
+              设置
+            </Dropdown.Item>
+          </Dropdown.Menu>
+        </Dropdown.Popover>
+      </Dropdown>
+    );
   }
 
   const { user } = sessionQuery.data;
