@@ -31,9 +31,13 @@ export function FilePanel({ commandPaletteOpen = false }: FilePanelProps): React
   const panel = useAppStore((state) => state.panelState())
   const webRuntime = window.pi.runtime === 'web'
   const open = panel.open
-  // Web 版不暴露终端和内置浏览器；便签卡里的纯前端视图照常可用
+  // Web 版不暴露终端和内置浏览器；工作区变更与便签卡视图照常可用
   const sidePanelView =
-    webRuntime && !SIDE_PANEL_MAIN_VIEWS.includes(panel.view as SidePanelMainView) ? 'files' : panel.view
+    webRuntime &&
+    panel.view !== 'review' &&
+    !SIDE_PANEL_MAIN_VIEWS.includes(panel.view as SidePanelMainView)
+      ? 'files'
+      : panel.view
   const viewTabs = panel.viewTabs
   const setSidePanelView = useAppStore((state) => state.setSidePanelView)
   const filesTabOpen = panel.filesTabOpen

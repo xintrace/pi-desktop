@@ -26,7 +26,7 @@ export function ArchiveUndoNotice(): ReactElement | null {
         撤销
       </button>
       <button className="archive-notice-close" type="button" title="关闭" onClick={dismiss}>
-        <Icon name="x" size={11} />
+        <Icon name="x" size={14} />
       </button>
     </div>
   )

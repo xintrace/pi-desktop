@@ -49,6 +49,10 @@ function SessionLoading(): ReactElement {
   )
 }
 
+/** 长会话先渲染尾部，其余消息在空闲时分批补齐，避免打开时一次性挂载上千条 */
+const INITIAL_RENDER_MESSAGES = 80
+const RENDER_BATCH_MESSAGES = 160
+
 function LiveMessage(): ReactElement {
   const { liveText, liveThinking, approvals, runStartedAt } = useWorkspace()
   const liveThinkingRef = useRef<HTMLDivElement | null>(null)
@@ -102,10 +106,20 @@ function LiveMessage(): ReactElement {
 }
 
 export function ChatView(): ReactElement {
-  const { messages, streaming, approvals, liveText, liveThinking, sessionLoading, sessionsLoading, booted } =
+  const { messages, streaming, approvals, liveText, liveThinking, sessionLoading, sessionsLoading, booted, session } =
     useWorkspace()
+  const sessionIdentity = session?.file ?? session?.id ?? null
+  const [renderState, setRenderState] = useState(() => ({
+    identity: sessionIdentity,
+    count: INITIAL_RENDER_MESSAGES
+  }))
+  // 会话切换时立刻按初始预算渲染，不等 effect 跑完
+  const renderBudget = renderState.identity === sessionIdentity ? renderState.count : INITIAL_RENDER_MESSAGES
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickToBottom = useRef(true)
+  const lastBudget = useRef(renderBudget)
+  const lastIdentity = useRef(sessionIdentity)
+  const heightBeforeBudget = useRef(0)
   /** 往上翻历史、离开底部时浮出「跳到最新」 */
   const [showJump, setShowJump] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -152,15 +166,59 @@ export function ChatView(): ReactElement {
   }, [])
 
   useLayoutEffect(() => {
-    if (!stickToBottom.current) return
     const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
+    if (!el) return
+    if (stickToBottom.current) el.scrollTop = el.scrollHeight
+    heightBeforeBudget.current = el.scrollHeight
   }, [messages, liveText, liveThinking, approvals, streaming])
+
+  // 补齐更早的消息会把内容顶下去：贴底时继续贴底，翻历史时保持当前阅读位置
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    if (lastIdentity.current !== sessionIdentity) {
+      lastIdentity.current = sessionIdentity
+      stickToBottom.current = true
+      setShowJump(false)
+      el.scrollTop = el.scrollHeight
+    } else if (lastBudget.current !== renderBudget) {
+      if (stickToBottom.current) el.scrollTop = el.scrollHeight
+      else el.scrollTop += el.scrollHeight - heightBeforeBudget.current
+    }
+    lastBudget.current = renderBudget
+    heightBeforeBudget.current = el.scrollHeight
+  }, [renderBudget, sessionIdentity])
+
+  useEffect(() => {
+    if (renderBudget >= messages.length) return
+    let cancelled = false
+    const run = (): void => {
+      if (cancelled) return
+      setRenderState((prev) => {
+        const base = prev.identity === sessionIdentity ? prev.count : INITIAL_RENDER_MESSAGES
+        return {
+          identity: sessionIdentity,
+          count: Math.min(messages.length, base + RENDER_BATCH_MESSAGES)
+        }
+      })
+    }
+    const supportsIdle = typeof window.requestIdleCallback === 'function'
+    const handle = supportsIdle ? window.requestIdleCallback(run, { timeout: 200 }) : window.setTimeout(run, 16)
+    return () => {
+      cancelled = true
+      if (supportsIdle) window.cancelIdleCallback(handle)
+      else window.clearTimeout(handle)
+    }
+  }, [renderBudget, messages.length, sessionIdentity])
 
   const loading = !booted || sessionLoading || (sessionsLoading && messages.length === 0)
   // 只有提示、没有对话内容时仍算空会话，欢迎卡片要保留
   const empty = !loading && !streaming && !messages.some((item) => item.kind !== 'notice')
-  const visibleMessages = messages
+  const renderStart = Math.max(0, messages.length - renderBudget)
+  const visibleMessages = useMemo(
+    () => (renderStart > 0 ? messages.slice(renderStart) : messages),
+    [messages, renderStart]
+  )
 
   /** 连续的思考 + 工具调用合并成一个可整体展开的过程块；最终回答保持独立 */
   const groupedMessages = useMemo((): Array<{ key: string; item?: UiItem; group?: UiItem[] }> => {
@@ -216,7 +274,7 @@ export function ChatView(): ReactElement {
     <>
       <div className="chat-area">
         <MessageSearch
-          messages={visibleMessages}
+          messages={messages}
           scrollRef={scrollRef}
           open={searchOpen}
           onClose={() => setSearchOpen(false)}

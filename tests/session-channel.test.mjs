@@ -4,6 +4,9 @@ import {
   channelHoldsSession,
   channelSessionKey,
   channelsOf,
+  createOpenIntents,
+  findLiveChannelForSession,
+  findSessionChannel,
   pickRecyclableChannels,
   planChannelAdoption,
   planSessionChannel,
@@ -245,4 +248,78 @@ test('two running drafts are ambiguous and fall back to the primary channel', ()
   ])
   assert.equal(plan.channel, WS)
   assert.equal(plan.alive, false)
+})
+
+// ---------------------------------------------------------------- 切换项目/点会话前认领宿主通道
+
+test('without a known last file, channels all holding one session are adopted', () => {
+  // 刷新后 settings 还没给出上次文件，但宿主上多条通道都装着同一个会话：
+  // 不接回就会为同一会话再开一份 host。
+  const file = '/repo/app/a.jsonl'
+  const plan = planChannelAdoption(WS, null, [
+    live(`${WS}\u0000ch2`, WS, file),
+    live(`${WS}\u0000ch5`, WS, file, true)
+  ])
+  assert.equal(plan.channel, `${WS}\u0000ch5`)
+  assert.equal(plan.alive, true)
+})
+
+test('without a known last file, diffusion of idle sessions is ambiguous', () => {
+  // 多条空闲通道装着不同会话，分不清用户要看哪条：不劫持，正常新开
+  const plan = planChannelAdoption(WS, null, [
+    live(`${WS}\u0000ch1`, WS, '/repo/app/a.jsonl'),
+    live(`${WS}\u0000ch2`, WS, '/repo/app/b.jsonl')
+  ])
+  assert.equal(plan.channel, WS)
+  assert.equal(plan.alive, false)
+})
+
+test('without a known last file, a single running session channel is adopted', () => {
+  // 切回一个之前没在本页面加载过的项目：只有一条通道在跑，接回它就不会抢错
+  const plan = planChannelAdoption(WS, null, [
+    live(`${WS}\u0000ch1`, WS, '/repo/app/a.jsonl'),
+    live(`${WS}\u0000ch2`, WS, '/repo/app/b.jsonl', true)
+  ])
+  assert.equal(plan.channel, `${WS}\u0000ch2`)
+  assert.equal(plan.alive, true)
+})
+
+test('findLiveChannelForSession prefers the running channel holding the file', () => {
+  const file = '/repo/app/a.jsonl'
+  const live1 = live(`${WS}\u0000ch2`, WS, file, false)
+  const live2 = live(`${WS}\u0000ch3`, WS, file, true)
+  assert.equal(findLiveChannelForSession(WS, file, [live1, live2]), live2)
+  assert.equal(findLiveChannelForSession(WS, file, [live1]), live1)
+  assert.equal(findLiveChannelForSession(WS, '/repo/app/b.jsonl', [live1]), null)
+  assert.equal(findLiveChannelForSession('/other', file, [live1]), null)
+})
+
+test('findSessionChannel only looks at local slices without allocating', () => {
+  const file = '/repo/app/a.jsonl'
+  const slices = { [WS]: slice(WS, '/repo/app/other.jsonl') }
+  assert.equal(findSessionChannel(WS, file, slices, {}), null)
+  // 映射命中但通道已经换到别的会话：不能认
+  assert.equal(
+    findSessionChannel(WS, file, slices, { [channelSessionKey(WS, file)]: WS }),
+    null
+  )
+  // 切片里带着 pendingOpenFile 占位：认领中，不新开
+  const loading = {
+    [`${WS}\u0000ch1`]: { workspace: WS, session: null, streaming: false, pendingOpenFile: file }
+  }
+  assert.equal(findSessionChannel(WS, file, loading, {}), `${WS}\u0000ch1`)
+})
+
+test('only the latest click in a workspace may finish opening', () => {
+  // 两次点击都要等宿主通道清单：先点的那次回来时不能把后点的顶掉，
+  // 后点的那次也不能因为「当前通道已经变了」而放弃——否则最后一次点击没反应。
+  const intents = createOpenIntents()
+  const first = intents.begin(WS)
+  const second = intents.begin(WS)
+  assert.equal(intents.isLatest(WS, first), false)
+  assert.equal(intents.isLatest(WS, second), true)
+  // 别的项目不受影响
+  const other = intents.begin('/repo/other')
+  assert.equal(intents.isLatest('/repo/other', other), true)
+  assert.equal(intents.isLatest(WS, second), true)
 })

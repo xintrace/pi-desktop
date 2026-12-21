@@ -16,8 +16,18 @@ export function ArtifactsPanel(): ReactElement {
   const referenceFiles = useAppStore((state) => state.referenceFiles)
   const showToast = useAppStore((state) => state.showToast)
   const [openPath, setOpenPath] = useState<string | null>(null)
+  /** 从便签卡「输出文件」进来时只看被忽略的那些，默认看全部 */
+  const untrackedOnly = useAppStore((state) => state.artifactsUntrackedOnly)
+  const setArtifactsUntrackedOnly = useAppStore((state) => state.setArtifactsUntrackedOnly)
 
-  const artifacts = useMemo(() => collectArtifacts(messages), [messages])
+  const allArtifacts = useMemo(() => collectArtifacts(messages), [messages])
+  const untrackedCount = useMemo(
+    () => allArtifacts.filter((file) => file.ignored).length,
+    [allArtifacts]
+  )
+  const artifacts = untrackedOnly
+    ? allArtifacts.filter((file) => file.ignored)
+    : allArtifacts
 
   const relative = (path: string): string => {
     if (workspace && path.startsWith(workspace)) {
@@ -92,15 +102,36 @@ export function ArtifactsPanel(): ReactElement {
     <div className="artifacts-panel">
       <div className="artifacts-head">
         <div className="artifacts-title">
-          本会话文件变更
+          {untrackedOnly ? '输出文件' : '本会话文件变更'}
           <span className="artifacts-sub">
             {`${artifacts.length} 个文件 · +${added} −${removed}`}
           </span>
         </div>
-        <button type="button" className="trace-back" onClick={() => setMainView('chat')}>
-          <Icon name="chevron-left" size={12} />
-          回到对话
-        </button>
+        <div className="artifacts-head-actions">
+          {/* 被 .gitignore 排除的产物不在「本地变更」里，单独给一个筛选开关 */}
+          {untrackedCount > 0 && untrackedOnly ? (
+            <button
+              type="button"
+              className="trace-back"
+              onClick={() => setArtifactsUntrackedOnly(false)}
+            >
+              显示全部
+            </button>
+          ) : null}
+          {untrackedCount > 0 && !untrackedOnly ? (
+            <button
+              type="button"
+              className="trace-back"
+              onClick={() => setArtifactsUntrackedOnly(true)}
+            >
+              {`只看输出文件 ${untrackedCount}`}
+            </button>
+          ) : null}
+          <button type="button" className="trace-back" onClick={() => setMainView('chat')}>
+            <Icon name="chevron-left" size={12} />
+            回到对话
+          </button>
+        </div>
       </div>
       <div className="artifacts-list">
         {artifacts.map((file) => (

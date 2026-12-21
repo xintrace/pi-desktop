@@ -178,6 +178,20 @@ export function resolveFileTarget(
   return { path: absolute, ...(line ? { line } : {}) }
 }
 
+/** Markdown 图片地址会编码空格与中文；解码后再按工作区相对路径解析。 */
+export function resolveImageTarget(
+  raw: string,
+  options: { workspace?: string | null; directory?: string | null } = {}
+): FileLinkTarget | null {
+  let value = String(raw ?? '').trim()
+  try {
+    value = decodeURI(value)
+  } catch {
+    // 非法百分号编码按原样解析，失败时仍会显示明确的加载失败状态
+  }
+  return resolveFileTarget(value, options)
+}
+
 /**
  * 这条地址是不是本机文件。
  * Markdown 的 `<a>` 与行内代码都用它做前置判断，避免误伤普通链接与命令。

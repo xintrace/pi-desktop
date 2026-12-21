@@ -225,11 +225,6 @@ export function FileViewer({
           <Markdown
             text={content}
             baseDirectory={directoryOf(absolutePreviewPath(preview.path, workspaceRoot))}
-            imageBasePath={
-              window.pi.runtime === 'web'
-                ? absolutePreviewPath(preview.path, workspaceRoot)
-                : undefined
-            }
           />
         </div>
       ) : mode === 'preview' && isHtml ? (

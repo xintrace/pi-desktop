@@ -601,10 +601,6 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
             <Icon name="clock" size={15} />
             <span>定时任务</span>
           </button>
-          <button className="new-chat" type="button" onClick={() => setMainView('board')}>
-            <Icon name="layers" size={15} />
-            <span>任务中心</span>
-          </button>
           <button className="new-chat" type="button" onClick={onOpenSearch}>
             <Icon name="search" size={15} />
             <span>搜索</span>

@@ -10,6 +10,9 @@ import { rememberThreadUse } from '../lib/thread-switcher-order'
 import { nextModel } from '../lib/model-cycle'
 import {
   channelHoldsSession,
+  createOpenIntents,
+  findLiveChannelForSession,
+  findSessionChannel,
   pickRecyclableChannels,
   planChannelAdoption,
   planSessionChannel,
@@ -45,6 +48,7 @@ import type {
   PermissionMode,
   PlanState,
   RefFileData,
+  RunningChannel,
   SessionMeta,
   SessionTreeEntryInfo,
   SettingsSnapshot,
@@ -426,6 +430,8 @@ export interface AppState {
   terminalHeight: number
   /** 主区域当前显示：对话 / 执行轨迹 / 本会话产物 */
   mainView: MainView
+  /** 产物视图只看输出文件（不在 Git 里的那些，从便签卡入口进入时置为 true） */
+  artifactsUntrackedOnly: boolean
   /** 当前会话树；切到树视图时按需拉取 */
   sessionTree: SessionTreeEntryInfo[]
   sessionTreeLoading: boolean
@@ -478,8 +484,8 @@ export interface AppState {
   setSessionTarget: (patch: Partial<SessionTarget>) => void
   /** 按当前选择创建/切换会话，返回是否成功 */
   applySessionTarget: () => Promise<boolean>
-  /** 打开会话；当前工作区正在运行时返回 false */
-  openSession: (file: string) => boolean
+  /** 打开会话：先认回宿主上已开着它的通道，没有再在当前页新开一条 */
+  openSession: (file: string) => Promise<boolean>
   /** 打开会话并把它的未读标记清掉 */
   openSessionAndRead: (workspace: string, file: string) => Promise<boolean>
   /** 标记某会话已有新结果（跑完但没看） */
@@ -639,6 +645,10 @@ export interface AppState {
   toggleSidebar: () => void
   /** 在对话、执行轨迹、子代理、任务与产物之间切换 */
   setMainView: (view: MainView) => void
+  /** 打开产物视图，可只列不在 Git 里的文件 */
+  openArtifacts: (options?: { untrackedOnly?: boolean }) => void
+  /** 切换产物视图的「只看输出文件」过滤 */
+  setArtifactsUntrackedOnly: (value: boolean) => void
   /** 发送 ! / !! 用户命令 */
   runBashCommand: (command: string, excludeFromContext?: boolean) => void
   /** 回答扩展 ctx.ui 请求 */
@@ -938,11 +948,17 @@ export const useAppStore = create<AppState>((set, get) => {
     return resolveActiveChannel(state.slices, state.activeChannels, workspace)
   }
 
+  let promptSeq = 0
+
   const send = (command: HostCommand): void => {
     const workspace = get().active
     if (!workspace) return
     const channel = channelFor(workspace) ?? primaryChannel(workspace)
-    window.pi.send(workspace, command, channel)
+    window.pi.send(
+      workspace,
+      command.type === 'prompt' ? { ...command, promptSeq: ++promptSeq } : command,
+      channel
+    )
   }
 
   /** 当前显示通道的键；写当前会话状态时用它 */
@@ -997,7 +1013,12 @@ export const useAppStore = create<AppState>((set, get) => {
    * 用 attach-session 让它重发快照（不重建会话，所以不会 abort 当前轮）。
    * 拿不到清单（旧宿主、接口出错）时退回原来的行为，不影响可用性。
    */
-  const adoptRunningChannels = async (workspace: string, lastSessionFile: string | null): Promise<boolean> => {
+  const adoptRunningChannels = async (
+    workspace: string,
+    lastSessionFile: string | null,
+    /** await 回来后调用方是否仍需要这次接手（切项目可能已经过期） */
+    stillWanted?: () => boolean
+  ): Promise<boolean> => {
     let live: Awaited<ReturnType<typeof window.pi.listChannels>> = []
     try {
       live = await window.pi.listChannels()
@@ -1005,6 +1026,7 @@ export const useAppStore = create<AppState>((set, get) => {
       return false
     }
     if (!Array.isArray(live) || live.length === 0) return false
+    if (stillWanted && !stillWanted()) return false
     const plan = planChannelAdoption(workspace, lastSessionFile, live)
     if (!plan.alive) return false
     // 新页面的通道号从 0 开始，而宿主上可能已经存在 ch1、ch2：
@@ -1026,6 +1048,70 @@ export const useAppStore = create<AppState>((set, get) => {
     // 刷新不该把别人的 host 一起关掉。
     window.pi.send(workspace, { type: 'attach-session' }, plan.channel)
     return true
+  }
+
+  /** 每个工作区最近打开的会话文件：切换项目时用它认回宿主上已有的通道 */
+  const workspaceLastSession: Record<string, string | null> = {}
+  /** 正在打开中的会话：连点同一条时共用一次认领/打开流程，避免各开一条 host */
+  const openingSessions = new Map<string, Promise<boolean>>()
+  /** 打开会话的点击顺序：等宿主通道清单期间，只让最后一次点击落地 */
+  const openIntents = createOpenIntents()
+
+  const lastSessionFileFor = (workspace: string): string | null => {
+    const known = workspaceLastSession[workspace]
+    if (known) return known
+    const state = get()
+    for (const [key, channel] of Object.entries(state.sessionChannels)) {
+      if (state.slices[channel]?.workspace !== workspace) continue
+      const prefix = `${workspace}\u0000`
+      if (key.startsWith(prefix)) return key.slice(prefix.length)
+    }
+    const recent = state.allSessions.find((item) => item.cwd === workspace && item.file)
+    return recent?.file ?? null
+  }
+
+  /**
+   * 宿主上已有通道装着这个会话时返回它（优先正在跑的那条）。
+   * 本页面内存不知道别的标签页/切换前留下的 host，发 open-session 前必须先问一次。
+   */
+  const findHostChannel = async (workspace: string, file: string): Promise<RunningChannel | null> => {
+    let live: RunningChannel[] = []
+    try {
+      live = await window.pi.listChannels()
+    } catch {
+      return null
+    }
+    return findLiveChannelForSession(workspace, file, Array.isArray(live) ? live : [])
+  }
+
+  /**
+   * 把本页面切到宿主上已装着该会话的通道，只发 attach-session 重发快照。
+   * 绝不重建会话：原 host 可能正跑着这一轮，重建就等于把它 abort 掉。
+   */
+  const attachAdoptedChannel = (workspace: string, file: string, channel: string): void => {
+    bumpChannelSeq(channel)
+    ensureSlice(workspace, channel)
+    set((state) => ({
+      activeChannels: { ...state.activeChannels, [workspace]: channel },
+      channelUsedAt: { ...state.channelUsedAt, [channel]: Date.now() },
+      sessionChannels: { ...state.sessionChannels, [sessionKey(workspace, file)]: channel }
+    }))
+    // 本地这条通道可能是过期状态（或从没见过）：先按加载态占位，
+    // 等 attach-session 的快照回来再填内容。
+    patchSlice(channel, {
+      session: null,
+      messages: [],
+      streaming: false,
+      liveText: '',
+      liveThinking: '',
+      approvals: [],
+      queuedPrompts: [],
+      modeId: undefined,
+      modeName: undefined,
+      pendingOpenFile: file,
+      sessionLoading: true
+    })
+    window.pi.send(workspace, { type: 'attach-session' }, channel)
   }
 
   /**
@@ -1309,6 +1395,7 @@ export const useAppStore = create<AppState>((set, get) => {
       workspace,
       {
         type: 'prompt',
+        promptSeq: ++promptSeq,
         ...payload,
         ...(options?.behavior ? { behavior: options.behavior } : {})
       },
@@ -1419,17 +1506,40 @@ export const useAppStore = create<AppState>((set, get) => {
           const target = current.pendingOpenFile
           const wanted = target && candidates.some((item) => item.file === target) ? target : candidates[0]?.file
           if (wanted) {
-            patchSlice(channel, { sessionLoading: true })
             const openMode = get().modes.find((item) => item.id === get().currentModeId) ?? PRESET_MODES[0]
-            sendHost({
-              type: 'open-session',
-              file: wanted,
-              tools: openMode.tools,
-              all: openMode.all,
-              auto: openMode.auto,
-              modeId: openMode.id,
-              modeName: openMode.name
-            })
+            patchSlice(channel, { sessionLoading: true })
+            const openFresh = (): void => {
+              sendHost({
+                type: 'open-session',
+                file: wanted,
+                tools: openMode.tools,
+                all: openMode.all,
+                auto: openMode.auto,
+                modeId: openMode.id,
+                modeName: openMode.name
+              })
+            }
+            // 宿主上可能已经有别的通道开着这个会话（另一个标签页、切换项目前留下的
+            // host）：先认回它，别再为同一个会话文件开第二份 host。
+            void findHostChannel(workspace, wanted)
+              .then((live) => {
+                if (get().active !== workspace) return
+                if (get().slices[channel]?.sessionLoading !== true) return
+                if ((channelFor(workspace) ?? primaryChannel(workspace)) !== channel) {
+                  // 等待期间用户已经切到别的会话：这条通道没人看，但加载态必须撤掉，
+                  // 否则之后再点回来会一直停在「加载会话…」，且不会再发 open-session。
+                  patchSlice(channel, { sessionLoading: false })
+                  return
+                }
+                if (live && live.channel !== channel) {
+                  attachAdoptedChannel(workspace, wanted, live.channel)
+                  return
+                }
+                // 就在本通道上直接 open-session 也安全：同一 host 已开着这个文件时
+                // 只会重发快照，不会重建会话。
+                openFresh()
+              })
+              .catch(() => openFresh())
           } else {
             const freshMode = get().modes.find((item) => item.id === get().currentModeId) ?? PRESET_MODES[0]
             sendHost({
@@ -1516,8 +1626,11 @@ export const useAppStore = create<AppState>((set, get) => {
               ? { modeId: event.modeId, modeName: event.modeName }
               : {})
           })
-          if (event.session.file && workspace === get().active) {
-            void window.pi.updateSettings({ lastSessionFile: event.session.file })
+          if (event.session.file) {
+            workspaceLastSession[workspace] = event.session.file
+            if (workspace === get().active) {
+              void window.pi.updateSettings({ lastSessionFile: event.session.file })
+            }
           }
           if (
             devAutoprompt &&
@@ -2383,6 +2496,7 @@ export const useAppStore = create<AppState>((set, get) => {
     modelDiscovery: { loading: false, models: null },
     projectTrust: null,
     subagentFocusRunId: null,
+    artifactsUntrackedOnly: false,
     filePreviews: {},
     filePreviewLoading: {},
     treeEntries: {},
@@ -2417,6 +2531,9 @@ export const useAppStore = create<AppState>((set, get) => {
       })
 
       const workspace = settings.workspace
+      if (workspace && settings.lastSessionFile) {
+        workspaceLastSession[workspace] = settings.lastSessionFile
+      }
       // 内置草稿目录由主进程创建，路径不落盘，启动时取一次
       const scratch = await window.pi.scratchWorkspace().catch(() => '')
       // 上次存的宽度可能来自更大的窗口，按当前窗口重新钳制，否则一打开就把对话区挤没
@@ -2561,8 +2678,18 @@ export const useAppStore = create<AppState>((set, get) => {
         recentWorkspaces: recent,
         ...(landing !== get().defaultWorkspace ? { defaultWorkspace: landing } : {})
       })
+      // 切回一个本页面还没启动过的项目前，先认回宿主上已有的通道：
+      // 直接 startWorkspace 会给上次的会话再开一个 host，同一个会话文件被两个
+      // 进程各开一份，新 host 不在流式，界面就显示成「会话自己停了」。
+      let adopted = false
+      try {
+        adopted = await adoptRunningChannels(workspace, lastSessionFileFor(workspace), () => seq === switchSeq)
+      } catch {
+        adopted = false
+      }
+      if (seq !== switchSeq) return
       const slice = currentSlice()
-      if (!slice?.booted) {
+      if (!adopted && !slice?.booted) {
         patchSlice(currentChannelFor(), { sessionsLoading: true })
         startWorkspace(workspace)
       }
@@ -2915,75 +3042,108 @@ export const useAppStore = create<AppState>((set, get) => {
       window.pi.send(workspace, { type: 'install-skill', source })
     },
 
-    openSession(file) {
+    async openSession(file) {
       const workspace = get().active
       if (!workspace) return false
-      // 打开会话不再被「当前会话还在跑」挡住：
-      // 会话已经挂着通道就直接切过去（它在后台继续跑），没挂才新开一条并行加载。
-      const plan = planChannelFor(workspace, file)
-      const channel = plan.channel
-      const shownChannel = channelFor(workspace) ?? primaryChannel(workspace)
-      // 判断「已经在看这个会话」必须同时看「哪条通道」和「通道里是哪个会话」：
-      // 分支、导入、归档重开会把同一个 host 换到另一个会话上，映射过期时
-      // 只看 file 会误判成已经在看，于是点回旧会话一条命令都不发。
-      const current = get().slices[shownChannel]?.session
-      const target = get().slices[channel]
-      if (!plan.created && channel === shownChannel && channelHoldsSession(target, file)) {
-        rememberThreadUse(sessionKey(workspace, file))
+      const openKey = sessionKey(workspace, file)
+      const pendingOpen = openingSessions.get(openKey)
+      if (pendingOpen) return pendingOpen
+      const intent = openIntents.begin(workspace)
+      const task = (async (): Promise<boolean> => {
+        // 本页面内存不知道的存活通道（另一个标签页、切换项目前的 host）：
+        // 先问宿主有没有已经开着这个会话的通道，有就接回，不再新开第二份 host。
+        const local = findSessionChannel(workspace, file, get().slices, get().sessionChannels)
+        if (!local) {
+          const host = await findHostChannel(workspace, file)
+          if (get().active !== workspace) return false
+          // await 期间用户又点了别的会话：这次点击已经过期，交给后点的那次落地。
+          // 不能拿「当前通道有没有变」判断——先点的那次会因此把后点的顶掉。
+          if (!openIntents.isLatest(workspace, intent)) return false
+          if (host) {
+            const currentNow = currentSlice()?.session ?? null
+            saveDraft()
+            if (!currentNow || currentNow.draft) discardDraftPanel(workspace, currentNow)
+            set({ editingMessage: null, mainView: 'chat', sessionTree: [], extensionUi: null })
+            restoreDraftFor(workspace, file)
+            attachAdoptedChannel(workspace, file, host.channel)
+            rememberThreadUse(openKey)
+            if (isMobileWeb()) set({ sidebarCollapsed: true })
+            return true
+          }
+        }
+        // 打开会话不再被「当前会话还在跑」挡住：
+        // 会话已经挂着通道就直接切过去（它在后台继续跑），没挂才新开一条并行加载。
+        const plan = planChannelFor(workspace, file)
+        const channel = plan.channel
+        const shownChannel = channelFor(workspace) ?? primaryChannel(workspace)
+        // 判断「已经在看这个会话」必须同时看「哪条通道」和「通道里是哪个会话」：
+        // 分支、导入、归档重开会把同一个 host 换到另一个会话上，映射过期时
+        // 只看 file 会误判成已经在看，于是点回旧会话一条命令都不发。
+        const current = get().slices[shownChannel]?.session
+        const target = get().slices[channel]
+        if (!plan.created && channel === shownChannel && channelHoldsSession(target, file)) {
+          rememberThreadUse(openKey)
+          if (isMobileWeb()) set({ sidebarCollapsed: true })
+          return true
+        }
+        // 换会话前先存当前输入，再恢复目标会话的草稿
+        saveDraft()
+        // 当前是全新会话占位时，它的侧边栏不能被带进要打开的历史会话
+        if (!current || current.draft) discardDraftPanel(workspace, current ?? null)
+        if (plan.created) {
+          // 打开历史会话意味着放弃空白的新会话草稿；已经发过消息的条目保留
+          set((state) => ({
+            allSessions: state.allSessions.filter(
+              (item) => !(item.draft && item.cwd === workspace && (item.messageCount ?? 0) === 0)
+            )
+          }))
+        }
+        // 轨迹是「看这个会话」的临时视图，换会话就回到对话，
+        // 否则会拿上一个会话的轨迹页去配新会话的内容
+        set({ editingMessage: null, mainView: 'chat', sessionTree: [], extensionUi: null })
+        restoreDraftFor(workspace, file)
+        focusChannel(workspace, channel)
+        // 已在后台跑着的会话不重发 open-session：那会重建 host，把这一轮打断
+        if (plan.created) {
+          // 会话快照回来之前先认领目标会话：连点同一个会话时 planSessionChannel
+          // 靠它认出这条通道已经在开了，不会再分配一条新的 host。
+          patchSlice(channel, {
+            approvals: [],
+            modeId: undefined,
+            modeName: undefined,
+            pendingOpenFile: file,
+            sessionLoading: true,
+            queuedPrompts: []
+          })
+          set((state) => ({
+            sessionChannels: { ...state.sessionChannels, [sessionKey(workspace, file)]: channel }
+          }))
+          const mode = get().modes.find((item) => item.id === get().currentModeId) ?? PRESET_MODES[0]
+          window.pi.send(
+            workspace,
+            {
+              type: 'open-session',
+              file,
+              tools: mode.tools,
+              all: mode.all,
+              auto: mode.auto,
+              modeId: mode.id,
+              modeName: mode.name
+            },
+            channel
+          )
+        }
+        rememberThreadUse(openKey)
+        if (plan.created) pruneChannels(workspace)
         if (isMobileWeb()) set({ sidebarCollapsed: true })
         return true
+      })()
+      openingSessions.set(openKey, task)
+      try {
+        return await task
+      } finally {
+        if (openingSessions.get(openKey) === task) openingSessions.delete(openKey)
       }
-      // 换会话前先存当前输入，再恢复目标会话的草稿
-      saveDraft()
-      // 当前是全新会话占位时，它的侧边栏不能被带进要打开的历史会话
-      if (!current || current.draft) discardDraftPanel(workspace, current ?? null)
-      if (plan.created) {
-        // 打开历史会话意味着放弃空白的新会话草稿；已经发过消息的条目保留
-        set((state) => ({
-          allSessions: state.allSessions.filter(
-            (item) => !(item.draft && item.cwd === workspace && (item.messageCount ?? 0) === 0)
-          )
-        }))
-      }
-      // 轨迹是「看这个会话」的临时视图，换会话就回到对话，
-      // 否则会拿上一个会话的轨迹页去配新会话的内容
-      set({ editingMessage: null, mainView: 'chat', sessionTree: [], extensionUi: null })
-      restoreDraftFor(workspace, file)
-      focusChannel(workspace, channel)
-      // 已在后台跑着的会话不重发 open-session：那会重建 host，把这一轮打断
-      if (plan.created) {
-        // 会话快照回来之前先认领目标会话：连点同一个会话时 planSessionChannel
-        // 靠它认出这条通道已经在开了，不会再分配一条新的 host。
-        patchSlice(channel, {
-          approvals: [],
-          modeId: undefined,
-          modeName: undefined,
-          pendingOpenFile: file,
-          sessionLoading: true,
-          queuedPrompts: []
-        })
-        set((state) => ({
-          sessionChannels: { ...state.sessionChannels, [sessionKey(workspace, file)]: channel }
-        }))
-        const mode = get().modes.find((item) => item.id === get().currentModeId) ?? PRESET_MODES[0]
-        window.pi.send(
-          workspace,
-          {
-            type: 'open-session',
-            file,
-            tools: mode.tools,
-            all: mode.all,
-            auto: mode.auto,
-            modeId: mode.id,
-            modeName: mode.name
-          },
-          channel
-        )
-      }
-      rememberThreadUse(sessionKey(workspace, file))
-      if (plan.created) pruneChannels(workspace)
-      if (isMobileWeb()) set({ sidebarCollapsed: true })
-      return true
     },
 
     async openSessionAndRead(workspace, file) {
@@ -3046,7 +3206,11 @@ export const useAppStore = create<AppState>((set, get) => {
         )
       ) {
         writeDraft('', [])
-        window.pi.send(workspace, { type: 'prompt', text: trimmed }, currentChannelFor())
+        window.pi.send(
+          workspace,
+          { type: 'prompt', promptSeq: ++promptSeq, text: trimmed },
+          currentChannelFor()
+        )
         return
       }
       const slice = currentSlice()
@@ -3088,6 +3252,7 @@ export const useAppStore = create<AppState>((set, get) => {
           workspace,
           {
             type: 'prompt',
+            promptSeq: ++promptSeq,
             ...payload,
             ...(editing.entryId ? { editEntryId: editing.entryId } : { replaceLast: true })
           },
@@ -3254,6 +3419,11 @@ export const useAppStore = create<AppState>((set, get) => {
         if (panelView === 'tree') get().loadSessionTree()
         return
       }
+      // 工作区变更在 Web 端也有 git 接口，不能落进下面的 files 兜底
+      if (view === 'review') {
+        get().updatePanel({ open: true, view: 'review', reviewTabOpen: true })
+        return
+      }
       if (isWebRuntime()) {
         get().updatePanel({ open: true, view: 'files', filesTabOpen: true, activeFile: null })
         if (get().treeEntries[''] === undefined) get().loadTree('')
@@ -3273,10 +3443,6 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       if (view === 'browser') {
         get().updatePanel({ open: true, view: 'browser', browserTabOpen: true })
-        return
-      }
-      if (view === 'review') {
-        get().updatePanel({ open: true, view: 'review', reviewTabOpen: true })
         return
       }
       get().updatePanel({ open: true, view: 'files', filesTabOpen: true, activeFile: null })
@@ -3540,8 +3706,24 @@ export const useAppStore = create<AppState>((set, get) => {
         get().openSettings(view)
         return
       }
-      set({ mainView: view, ...(view === 'subagents' ? {} : { subagentFocusRunId: null }) })
+      set({
+        mainView: view,
+        ...(view === 'subagents' ? {} : { subagentFocusRunId: null }),
+        ...(view === 'artifacts' ? {} : { artifactsUntrackedOnly: false })
+      })
       if (view === 'tree') get().loadSessionTree()
+    },
+
+    openArtifacts(options) {
+      set({
+        mainView: 'artifacts',
+        subagentFocusRunId: null,
+        artifactsUntrackedOnly: options?.untrackedOnly === true
+      })
+    },
+
+    setArtifactsUntrackedOnly(value) {
+      set({ artifactsUntrackedOnly: value })
     },
 
     runBashCommand(command, excludeFromContext) {

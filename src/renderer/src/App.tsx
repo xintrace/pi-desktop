@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { startI18n } from './lib/i18n'
 import { currentWorkspaceSlice, useAppStore, useWorkspace, workspaceName, type ThemeMode } from './store/app-store'
 import { ChatView } from './components/ChatView'
@@ -15,7 +15,7 @@ import { SubagentsPanel } from './components/SubagentsPanel'
 import { TasksPanel } from './components/TasksPanel'
 import { ArtifactsPanel } from './components/ArtifactsPanel'
 import { ScheduledTasksPanel } from './components/ScheduledTasksPanel'
-import { BoardPanel, MemoryPanel, UsagePanel } from './components/WorkbenchPanels'
+import { MemoryPanel, UsagePanel } from './components/WorkbenchPanels'
 import { UpdateNotice } from './components/UpdateNotice'
 import { ArchiveUndoNotice } from './components/ArchiveUndoNotice'
 import { Toast } from './components/Toast'
@@ -28,14 +28,8 @@ import { ExtensionPrompt } from './components/ExtensionPrompt'
 import { AuthFlowDialog, ShareResultDialog } from './components/AuthFlowDialog'
 import { ProjectTrustBanner } from './components/ProjectTrustBanner'
 import { ConnectionBanner } from './components/ConnectionBanner'
-import { collectArtifacts } from './lib/artifacts'
-import {
-  MENU_VIEWS,
-  PRIMARY_VIEWS,
-  VIEW_SHORTCUTS,
-  viewShortcutLabel,
-  type MainView
-} from './lib/views'
+import { SessionCard } from './components/SessionCard'
+import { PRIMARY_VIEWS, VIEW_SHORTCUTS, viewShortcutLabel } from './lib/views'
 
 /**
  * 侧栏父行和子行的运行态会同时出现多个 spinner，各自挂载时刻不同导致相位错位。
@@ -67,90 +61,13 @@ const MOBILE_THEME_ICONS: Record<ThemeMode, string> = {
   dark: 'moon'
 }
 
-function ViewMenuCard({ onSelect }: { onSelect: () => void }): ReactElement {
-  const filePanelOpen = useAppStore((state) => state.panelState().open)
-  const sidePanelView = useAppStore((state) => state.panelState().view)
-  const openSidePanel = useAppStore((state) => state.openSidePanel)
-  const mainView = useAppStore((state) => state.mainView)
-  const setMainView = useAppStore((state) => state.setMainView)
-  const traceRunning = useAppStore((state) =>
-    state.active ? (currentWorkspaceSlice(state)?.trace ?? []).some((item) => item.running) : false
-  )
-  const subagentRunning = useAppStore((state) =>
-    state.active
-      ? (currentWorkspaceSlice(state)?.trace ?? []).some((item) => item.kind === 'subagent' && item.running)
-      : false
-  )
-  const subagentSeen = useAppStore((state) =>
-    state.active ? (currentWorkspaceSlice(state)?.trace ?? []).some((item) => item.kind === 'subagent') : false
-  )
-  const hasPlan = useAppStore((state) => {
-    if (!state.active) return false
-    const slice = currentWorkspaceSlice(state)
-    return Boolean(slice?.plan?.plan.length || slice?.todos?.todos.length)
-  })
-  const artifactCount = useAppStore((state) =>
-    state.active ? collectArtifacts(currentWorkspaceSlice(state)?.messages ?? []).length : 0
-  )
-  // 空态降权：菜单项仍在，只是不抢注意力
-  const isEmpty = (id: MainView): boolean => {
-    if (id === 'artifacts') return artifactCount === 0
-    if (id === 'tasks') return !hasPlan
-    if (id === 'subagents') return !subagentSeen
-    return false
-  }
-  // 窄屏（手机端）右侧边栏被隐藏，对话 / 轨迹等视图仍退回主区域切换
-  const openMenuView = (view: MainView): void => {
-    if (
-      view === 'chat' ||
-      view === 'trace' ||
-      view === 'scheduled' || view === 'board' || view === 'usage' || view === 'memory' ||
-      window.matchMedia('(max-width: 760px)').matches
-    ) {
-      setMainView(view)
-      return
-    }
-    openSidePanel(view)
-  }
-  const isMenuViewActive = (view: MainView): boolean => {
-    if (view === 'chat' || view === 'trace' || view === 'scheduled' || view === 'board' || view === 'usage' || view === 'memory') return mainView === view
-    return filePanelOpen && sidePanelView === view
-  }
-  // 便签卡收全菜单项；宽屏时「对话 / 轨迹」已常驻在分段控件里，由 CSS 把这两行藏掉。
-  // 显隐只走一处，避免 JS 断点和 CSS 断点对不齐时某个视图在两个入口里都消失。
-  const menuViews = MENU_VIEWS.map((view) => ({
-    ...view,
-    empty: isEmpty(view.id),
-    running: view.id === 'subagents' ? subagentRunning : view.id === 'trace' ? traceRunning : false,
-    count: view.id === 'artifacts' ? artifactCount : undefined
-  }))
-
-  return (
-    <div className="header-view-menu" role="menu">
-      {menuViews.map((view) => (
-        <button
-          key={view.id}
-          className={`${isMenuViewActive(view.id) ? 'is-active' : ''} ${view.empty ? 'is-empty' : ''}`}
-          type="button"
-          role="menuitemradio"
-          aria-checked={isMenuViewActive(view.id)}
-          data-primary={view.primary ? 'true' : undefined}
-          onClick={() => {
-            openMenuView(view.id)
-            onSelect()
-          }}
-        >
-          <Icon name={view.icon} size={14} />
-          <span className="header-view-label">{view.label}</span>
-          {view.running ? <span className="header-view-item-dot" /> : null}
-          {view.count ? <span className="header-view-count">{view.count}</span> : null}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-function Header(): ReactElement {
+function Header({
+  sessionCardOpen,
+  onToggleSessionCard
+}: {
+  sessionCardOpen: boolean
+  onToggleSessionCard: () => void
+}): ReactElement {
   const webRuntime = window.pi.runtime === 'web'
   const toggleFilePanel = useAppStore((state) => state.toggleFilePanel)
   const filePanelOpen = useAppStore((state) => state.panelState().open)
@@ -174,12 +91,6 @@ function Header(): ReactElement {
       ? (currentWorkspaceSlice(state)?.trace ?? []).some((item) => item.kind === 'subagent' && item.running)
       : false
   )
-  const [viewMenuOpen, setViewMenuOpen] = useState(false)
-  const canShowViewMenu = true
-
-  useEffect(() => {
-    if (!canShowViewMenu) setViewMenuOpen(false)
-  }, [canShowViewMenu])
 
   const firstUser = messages.find((item) => item.kind === 'user')
   const fallback = firstUser && firstUser.kind === 'user' ? firstUser.text.replace(/\s+/g, ' ') : '新会话'
@@ -238,27 +149,23 @@ function Header(): ReactElement {
             <Icon name="globe" size={18} />
           </button>
         )}
-        {canShowViewMenu ? (
-          <div className="header-view">
-            <button
-              className={`icon-button header-view-button ${viewMenuOpen ? 'is-open' : ''}`}
-              type="button"
-              title={viewMenuOpen ? '收起视图菜单' : '切换视图'}
-              aria-label={viewMenuOpen ? '收起视图菜单' : '切换视图'}
-              aria-haspopup="menu"
-              aria-expanded={viewMenuOpen}
-              onClick={() => setViewMenuOpen((open) => !open)}
-            >
-              <Icon name="more" size={16} />
-              {subagentRunning ? (
-                <span className="header-view-dot" />
-              ) : traceRunning ? (
-                <span className="header-view-dot is-trace-only" />
-              ) : null}
-            </button>
-            {viewMenuOpen ? <ViewMenuCard onSelect={() => setViewMenuOpen(false)} /> : null}
-          </div>
-        ) : null}
+        <div className="header-view">
+          <button
+            className={`icon-button header-view-button ${sessionCardOpen ? 'is-open' : ''}`}
+            type="button"
+            title={sessionCardOpen ? '收起会话便签' : '打开会话便签'}
+            aria-label={sessionCardOpen ? '收起会话便签' : '打开会话便签'}
+            aria-expanded={sessionCardOpen}
+            onClick={onToggleSessionCard}
+          >
+            <Icon name="more" size={16} />
+            {subagentRunning ? (
+              <span className="header-view-dot" />
+            ) : traceRunning ? (
+              <span className="header-view-dot is-trace-only" />
+            ) : null}
+          </button>
+        </div>
         <button
           className={`icon-button header-side-panel-button ${filePanelOpen ? 'is-active' : ''}`}
           type="button"
@@ -305,8 +212,7 @@ function Welcome(): ReactElement {
           <Icon name="folder" size={16} />
           选择工作区
         </button>
-        <div className="workbench-actions">
-          <button className="settings-ghost" onClick={() => setMainView('board')}>任务中心</button>
+        <div className="welcome-views">
           <button className="settings-ghost" onClick={() => setMainView('usage')}>全局用量</button>
           <button className="settings-ghost" onClick={() => setMainView('memory')}>长期记忆</button>
         </div>
@@ -358,6 +264,28 @@ export default function App(): ReactElement {
   const locale = useAppStore((state) => state.locale)
   const mainView = useAppStore((state) => state.mainView)
   const sidebarCollapsed = useAppStore((state) => state.sidebarCollapsed)
+  const isSessionView = mainView === 'chat' || mainView === 'trace'
+  const chatMainRef = useRef<HTMLDivElement | null>(null)
+  const [chatMainWidth, setChatMainWidth] = useState(() => window.innerWidth)
+  // 便签卡默认展开；顶栏「⋯」直接开合它，不再弹旧的视图菜单
+  const [sessionCardOpen, setSessionCardOpen] = useState(true)
+  // 浮层模式的开关与宽屏分开记，收起侧栏变宽时不会被浮层的临时收起带跑
+  const [sessionCardOverlayOpen, setSessionCardOverlayOpen] = useState(false)
+
+  // 便签卡要和顶栏「⋯」菜单二选一，二者必须用同一个宽度断点，所以由布局实测决定
+  useEffect(() => {
+    const main = chatMainRef.current
+    if (!main) return
+    const measure = (): void => setChatMainWidth(main.clientWidth)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(main)
+    return () => observer.disconnect()
+  }, [active])
+  // 窄一些的会话区把卡片降级成浮层，保证「⋯」按钮始终有可见反馈
+  const sessionCardOverlay = chatMainWidth < 900
+  // 浮层模式下默认收起，避免一进来就盖住正文；宽屏则按用户上次的开合状态显示
+  const sessionCardVisible = isSessionView && (sessionCardOverlay ? sessionCardOverlayOpen : sessionCardOpen)
   // 未读 + 待审批的会话数（同一会话只算一次），同步到 macOS Dock 角标
   const attentionCount = useAppStore(
     (state) => new Set([...Object.keys(state.unreadSessions), ...Object.keys(state.pendingApprovalSessions)]).size
@@ -467,7 +395,7 @@ export default function App(): ReactElement {
     return (
       <div className="app">
         <div className="app-main is-welcome">
-          {mainView === 'board' ? <BoardPanel /> : mainView === 'usage' ? <UsagePanel /> : mainView === 'memory' ? <MemoryPanel /> : <Welcome />}
+          {mainView === 'usage' ? <UsagePanel /> : mainView === 'memory' ? <MemoryPanel /> : <Welcome />}
         </div>
         <SettingsPanel />
         <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} />
@@ -493,11 +421,22 @@ export default function App(): ReactElement {
           />
         ) : null}
         <main className="main">
-          <Header />
+          <Header
+            sessionCardOpen={sessionCardVisible}
+            onToggleSessionCard={() => {
+              if (sessionCardOverlay) setSessionCardOverlayOpen((open) => !open)
+              else setSessionCardOpen((open) => !open)
+            }}
+          />
           <ConnectionBanner />
           <ProjectTrustBanner />
           <div className="main-body">
-            <div className="chat-main">
+            <div
+              ref={chatMainRef}
+              className={`chat-main ${mainView === 'trace' ? 'is-trace-view' : ''} ${
+                sessionCardVisible ? 'has-session-card' : ''
+              } ${sessionCardVisible && sessionCardOverlay ? 'is-card-overlay' : ''}`}
+            >
               {mainView === 'trace' ? (
                 <>
                   <TracePanel />
@@ -523,8 +462,7 @@ export default function App(): ReactElement {
                   <ArtifactsPanel />
                   <ApprovalDock />
                 </>
-              ) : mainView === 'board' ? <BoardPanel />
-              : mainView === 'usage' ? <UsagePanel />
+              ) : mainView === 'usage' ? <UsagePanel />
               : mainView === 'memory' ? <MemoryPanel />
               : mainView === 'scheduled' ? (
                 <>
@@ -534,6 +472,15 @@ export default function App(): ReactElement {
               ) : (
                 <ChatView />
               )}
+              <SessionCard visible={sessionCardVisible} />
+              {sessionCardVisible && sessionCardOverlay ? (
+                <button
+                  className="session-card-scrim"
+                  type="button"
+                  aria-label="收起会话便签"
+                  onClick={() => setSessionCardOverlayOpen(false)}
+                />
+              ) : null}
             </div>
             <FilePanel commandPaletteOpen={commandOpen} />
           </div>

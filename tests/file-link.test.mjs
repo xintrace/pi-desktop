@@ -9,6 +9,7 @@ import {
   pathToFileUrl,
   remarkFileLinks,
   resolveFileTarget,
+  resolveImageTarget,
   splitFileLinks,
   splitLineSuffix
 } from '../src/renderer/src/lib/file-link.ts'
@@ -79,6 +80,27 @@ test('file links resolve absolute, home and workspace-relative paths', () => {
   assert.equal(resolveFileTarget('docs/a.md', { workspace: null }), null)
   // 普通网页链接不是文件
   assert.equal(resolveFileTarget('https://pi.dev', { workspace: WORKSPACE }), null)
+})
+
+test('markdown images resolve from the workspace or containing document', () => {
+  assert.deepEqual(resolveFileTarget('outputs/diagrams/01-workflow-scan.png', { workspace: WORKSPACE }), {
+    path: '/Users/tester/project/outputs/diagrams/01-workflow-scan.png'
+  })
+  assert.deepEqual(
+    resolveFileTarget('../assets/预览.png', {
+      workspace: WORKSPACE,
+      directory: '/Users/tester/project/docs/'
+    }),
+    { path: '/Users/tester/project/assets/预览.png' }
+  )
+  assert.deepEqual(
+    resolveImageTarget('outputs/diagrams/workflow%20scan.png', { workspace: WORKSPACE }),
+    { path: '/Users/tester/project/outputs/diagrams/workflow scan.png' }
+  )
+  assert.equal(
+    pathToFileUrl('/Users/tester/project/outputs/diagrams/01-workflow-scan.png'),
+    'file:///Users/tester/project/outputs/diagrams/01-workflow-scan.png'
+  )
 })
 
 test('normalizePath folds . and .. without escaping the anchor', () => {

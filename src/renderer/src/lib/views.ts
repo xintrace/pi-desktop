@@ -10,7 +10,7 @@
  */
 import { viewShortcutLabelFor } from './shortcut-labels'
 
-export type MainView = 'chat' | 'trace' | 'tree' | 'tasks' | 'subagents' | 'artifacts' | 'scheduled' | 'board' | 'usage' | 'memory'
+export type MainView = 'chat' | 'trace' | 'tree' | 'tasks' | 'subagents' | 'artifacts' | 'scheduled' | 'usage' | 'memory'
 
 export type MainViewGroup = 'conversation' | 'run' | 'output'
 
@@ -45,7 +45,6 @@ export const MAIN_VIEWS: MainViewEntry[] = [
   { id: 'tree', label: '会话树', icon: 'git-branch', primary: false, group: 'conversation' },
   { id: 'subagents', label: '子代理', icon: 'users', primary: false, group: 'run', shortcutDigit: 3 },
   { id: 'tasks', label: '任务', icon: 'list', primary: false, group: 'run', shortcutDigit: 5 },
-  { id: 'board', label: '任务中心', icon: 'layers', primary: false, group: 'run', inMenu: false },
   { id: 'usage', label: '全局用量', icon: 'chart', primary: false, group: 'run', inMenu: false },
   { id: 'memory', label: '长期记忆', icon: 'sparkle', primary: false, group: 'conversation', inMenu: false },
   { id: 'artifacts', label: '文件变更', icon: 'layers', primary: false, group: 'output', shortcutDigit: 4 },

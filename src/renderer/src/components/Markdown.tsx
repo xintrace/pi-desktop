@@ -1,8 +1,25 @@
-import { createContext, memo, useContext, useState, type ReactElement, type ReactNode } from 'react'
+import {
+  createContext,
+  memo,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode
+} from 'react'
+import { createPortal } from 'react-dom'
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useAppStore } from '../store/app-store'
-import { isFileLink, resolveFileTarget, remarkFileLinks, type FileLinkTarget } from '../lib/file-link'
+import {
+  isFileLink,
+  pathToFileUrl,
+  resolveFileTarget,
+  resolveImageTarget,
+  remarkFileLinks,
+  type FileLinkTarget
+} from '../lib/file-link'
 import { FileLink } from './FileLink'
 import { Icon } from './Icon'
 
@@ -13,23 +30,6 @@ import { Icon } from './Icon'
  */
 const InsideLink = createContext(false)
 
-function resolveImageSource(src: string | undefined, imageBasePath: string | undefined): string | undefined {
-  if (!src || !imageBasePath) return src
-  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/)/i.test(src)) return src
-  try {
-    const base = imageBasePath.replace(/\\/g, '/')
-    const directory = base.slice(0, base.lastIndexOf('/') + 1)
-    const resolved = new URL(src, `file://${directory.startsWith('/') ? '' : '/'}${directory}`)
-    if (resolved.protocol !== 'file:') return src
-    let path = decodeURIComponent(resolved.pathname)
-    // Windows file URL 会带一个前导 slash，本地路径本身不需要
-    if (/^\/[a-z]:\//i.test(path)) path = path.slice(1)
-    return `/api/workspace-raw?path=${encodeURIComponent(path)}`
-  } catch {
-    return src
-  }
-}
-
 /**
  * 允许 `file://` 通过。
  *
@@ -39,6 +39,114 @@ function resolveImageSource(src: string | undefined, imageBasePath: string | und
 function safeUrl(url: string): string {
   if (/^file:\/\//i.test(url)) return url
   return defaultUrlTransform(url)
+}
+
+function imageLabel(alt: string | undefined, src: string | undefined): string {
+  const label = String(alt ?? '').trim()
+  if (label) return label
+  const value = String(src ?? '').replace(/[?#].*$/, '')
+  const name = value.split('/').filter(Boolean).pop() ?? '图片'
+  try {
+    return decodeURIComponent(name)
+  } catch {
+    return name
+  }
+}
+
+function MarkdownImage({
+  src,
+  alt,
+  baseDirectory
+}: {
+  src?: string
+  alt?: string
+  baseDirectory?: string | null
+}): ReactElement {
+  const workspace = useAppStore((state) => state.active)
+  const raw = String(src ?? '').trim()
+  const isRemote = /^(?:https?:|data:|blob:)/i.test(raw)
+  const target = isRemote ? null : resolveImageTarget(raw, { workspace, directory: baseDirectory })
+  const path = target?.path
+  const resolved = isRemote
+    ? raw
+    : path
+      ? window.pi.runtime === 'web'
+        ? `/api/workspace-raw?path=${encodeURIComponent(path)}`
+        : pathToFileUrl(path)
+      : raw
+  const label = imageLabel(alt, raw)
+  const [failed, setFailed] = useState(false)
+  const [preview, setPreview] = useState(false)
+  const closeRef = useRef<HTMLButtonElement | null>(null)
+
+  useEffect(() => setFailed(false), [resolved])
+
+  useEffect(() => {
+    if (!preview) return
+    const previous = document.activeElement as HTMLElement | null
+    closeRef.current?.focus()
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setPreview(false)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      previous?.focus()
+    }
+  }, [preview])
+
+  if (!resolved) return <span className="markdown-image-missing">{label}</span>
+  if (failed) {
+    return (
+      <span className="markdown-image-missing" title={path ?? raw}>
+        <Icon name="file" size={13} />
+        {label}（图片加载失败）
+      </span>
+    )
+  }
+
+  return (
+    <>
+      <button
+        className="markdown-image-button"
+        type="button"
+        title={`预览 ${label}`}
+        onClick={() => setPreview(true)}
+      >
+        <img src={resolved} alt={label} loading="lazy" onError={() => setFailed(true)} />
+      </button>
+      {preview
+        ? createPortal(
+            <div className="image-preview-backdrop" onClick={() => setPreview(false)}>
+              <div
+                className="image-preview-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-label={label}
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div className="image-preview-header">
+                  <span>{label}</span>
+                  <button
+                    ref={closeRef}
+                    type="button"
+                    title="关闭图片"
+                    onClick={() => setPreview(false)}
+                  >
+                    <Icon name="x" size={16} />
+                  </button>
+                </div>
+                <img src={resolved} alt={label} />
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
+    </>
+  )
 }
 
 function CodeBlock({ children }: { children?: ReactNode }): ReactElement {
@@ -107,12 +215,9 @@ function FileAnchor({ target, children }: { target: FileLinkTarget; children: Re
 
 export const Markdown = memo(function Markdown({
   text,
-  imageBasePath,
   baseDirectory
 }: {
   text: string
-  /** Web 文件预览：把相对图片解析到工作区文件接口 */
-  imageBasePath?: string
   /**
    * 相对路径的基准目录。
    * 文件面板里预览 Markdown 时是「这个文件所在的目录」，对话里留空走工作区根目录。
@@ -157,12 +262,8 @@ export const Markdown = memo(function Markdown({
               </a>
             )
           },
-          img: ({ node: _node, src, ...props }) => (
-            <img
-              {...props}
-              src={resolveImageSource(src, imageBasePath)}
-              loading={imageBasePath ? 'lazy' : undefined}
-            />
+          img: ({ node: _node, src, alt }) => (
+            <MarkdownImage src={src} alt={alt} baseDirectory={baseDirectory} />
           )
         }}
       >
