@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 import { useAppStore } from '../store/app-store'
 import type {
   AssistantItem,
@@ -21,7 +22,27 @@ function UserMessage({ item }: { item: UserItem }): ReactElement {
   const editUserMessage = useAppStore((state) => state.editUserMessage)
   const openFilePanel = useAppStore((state) => state.openFilePanel)
   const [copied, setCopied] = useState(false)
+  const [preview, setPreview] = useState<{ src: string; label: string } | null>(null)
+  const closePreview = useRef<HTMLButtonElement>(null)
   const refs = item.refs ?? []
+
+  useEffect(() => {
+    if (!preview) return
+    const previous = document.activeElement as HTMLElement | null
+    closePreview.current?.focus()
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setPreview(null)
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      previous?.focus()
+    }
+  }, [preview])
 
   const copy = (): void => {
     void navigator.clipboard
@@ -44,7 +65,8 @@ function UserMessage({ item }: { item: UserItem }): ReactElement {
               type="button"
               title={ref.path || ref.relPath || ref.quote || ref.label}
               onClick={() => {
-                if (ref.relPath) openFilePanel(ref.relPath)
+                if (ref.kind === 'image' && ref.dataUrl) setPreview({ src: ref.dataUrl, label: ref.label })
+                else if (ref.relPath) openFilePanel(ref.relPath)
               }}
             >
               {ref.kind === 'image' && ref.dataUrl ? (
@@ -68,6 +90,26 @@ function UserMessage({ item }: { item: UserItem }): ReactElement {
           编辑
         </button>
       </div>
+      {preview ? createPortal(
+        <div className="image-preview-backdrop" onClick={() => setPreview(null)}>
+          <div
+            className="image-preview-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label={preview.label}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="image-preview-header">
+              <span>{preview.label}</span>
+              <button ref={closePreview} type="button" title="关闭图片" onClick={() => setPreview(null)}>
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+            <img src={preview.src} alt={preview.label} />
+          </div>
+        </div>,
+        document.body
+      ) : null}
     </div>
   )
 }

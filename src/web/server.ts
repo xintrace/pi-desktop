@@ -57,6 +57,8 @@ import {
 import { httpUrl, ownAddresses } from './addresses'
 import { isOwnAddressRequest, isTrustedLocalRequest } from './local-access'
 import { insideAnyRoot } from './path-boundary'
+import { updateWorkbench, usageReport, workbenchSnapshot } from '../main/workbench-data'
+import type { WorkbenchAction } from '../shared/protocol'
 
 const execFileAsync = promisify(execFile)
 const MAX_BODY_BYTES = 32 * 1024 * 1024
@@ -987,6 +989,18 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<Ru
       return
     }
 
+    if (path === '/api/workbench' && method === 'GET') {
+      sendJson(res, 200, workbenchSnapshot(dataDir))
+      return
+    }
+    if (path === '/api/workbench' && method === 'POST') {
+      sendJson(res, 200, updateWorkbench(dataDir, await readJson<WorkbenchAction>(req)))
+      return
+    }
+    if (path === '/api/usage-report' && method === 'GET') {
+      sendJson(res, 200, await usageReport(Number(url.searchParams.get('days')) || 30))
+      return
+    }
     if (path === '/api/scheduled-tasks') {
       if (method === 'GET') {
         sendJson(res, 200, listScheduledTasks())

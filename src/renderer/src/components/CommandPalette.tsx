@@ -211,6 +211,18 @@ export function CommandPalette({
         run: () => state.cycleModel(1)
       },
       {
+        id: 'board', label: '打开任务中心', hint: '管理跨工作区任务', icon: 'layers', group: '视图',
+        run: () => state.setMainView('board')
+      },
+      {
+        id: 'usage', label: '打开全局用量', hint: '查看模型请求和 Token 统计', icon: 'chart', group: '设置',
+        run: () => state.openSettings('usage')
+      },
+      {
+        id: 'memory', label: '管理长期记忆', hint: '查看个人和工作区记忆', icon: 'sparkle', group: '设置',
+        run: () => state.openSettings('memory')
+      },
+      {
         id: 'tasks',
         label: '切换到任务',
         hint: '查看计划与待办进度',

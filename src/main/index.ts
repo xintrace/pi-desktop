@@ -73,6 +73,8 @@ import {
   updateScheduledTask
 } from './scheduled-tasks'
 import { mergeLegacyUserData } from './user-data'
+import { updateWorkbench, usageReport, workbenchSnapshot } from './workbench-data'
+import type { WorkbenchAction } from '../shared/protocol'
 
 const isDev = !app.isPackaged
 
@@ -1198,6 +1200,9 @@ function registerIpc(): void {
     return currentMobileAccessInfo()
   })
 
+  ipcMain.handle('pi:workbench', () => workbenchSnapshot(app.getPath('userData')))
+  ipcMain.handle('pi:workbench-update', (_event, action: WorkbenchAction) => updateWorkbench(app.getPath('userData'), action))
+  ipcMain.handle('pi:usage-report', (_event, days: number) => usageReport(days))
   ipcMain.handle('pi:scheduled-tasks', () => listScheduledTasks())
   ipcMain.handle('pi:scheduled-task-create', (_event, input: unknown) => {
     if (!input || typeof input !== 'object') throw new Error(text('参数无效', 'Invalid parameters'))

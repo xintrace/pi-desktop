@@ -25,6 +25,9 @@ import type {
 
 const bridge: PiBridge = {
   runtime: 'desktop',
+  workbench() { return ipcRenderer.invoke('pi:workbench') },
+  updateWorkbench(action) { return ipcRenderer.invoke('pi:workbench-update', action) },
+  usageReport(days) { return ipcRenderer.invoke('pi:usage-report', days) },
   send(workspace: string, command: HostCommand, channel?: string): void {
     const envelope: CommandEnvelope = { workspace, command, ...(channel ? { channel } : {}) }
     ipcRenderer.send('pi:send', envelope)

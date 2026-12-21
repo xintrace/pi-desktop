@@ -15,6 +15,7 @@ import { SubagentsPanel } from './components/SubagentsPanel'
 import { TasksPanel } from './components/TasksPanel'
 import { ArtifactsPanel } from './components/ArtifactsPanel'
 import { ScheduledTasksPanel } from './components/ScheduledTasksPanel'
+import { BoardPanel, MemoryPanel, UsagePanel } from './components/WorkbenchPanels'
 import { UpdateNotice } from './components/UpdateNotice'
 import { ArchiveUndoNotice } from './components/ArchiveUndoNotice'
 import { Toast } from './components/Toast'
@@ -67,7 +68,6 @@ const MOBILE_THEME_ICONS: Record<ThemeMode, string> = {
 }
 
 function ViewMenuCard({ onSelect }: { onSelect: () => void }): ReactElement {
-  const { session } = useWorkspace()
   const filePanelOpen = useAppStore((state) => state.panelState().open)
   const sidePanelView = useAppStore((state) => state.panelState().view)
   const openSidePanel = useAppStore((state) => state.openSidePanel)
@@ -104,7 +104,7 @@ function ViewMenuCard({ onSelect }: { onSelect: () => void }): ReactElement {
     if (
       view === 'chat' ||
       view === 'trace' ||
-      view === 'scheduled' ||
+      view === 'scheduled' || view === 'board' || view === 'usage' || view === 'memory' ||
       window.matchMedia('(max-width: 760px)').matches
     ) {
       setMainView(view)
@@ -113,7 +113,7 @@ function ViewMenuCard({ onSelect }: { onSelect: () => void }): ReactElement {
     openSidePanel(view)
   }
   const isMenuViewActive = (view: MainView): boolean => {
-    if (view === 'chat' || view === 'trace' || view === 'scheduled') return mainView === view
+    if (view === 'chat' || view === 'trace' || view === 'scheduled' || view === 'board' || view === 'usage' || view === 'memory') return mainView === view
     return filePanelOpen && sidePanelView === view
   }
   // 便签卡收全菜单项；宽屏时「对话 / 轨迹」已常驻在分段控件里，由 CSS 把这两行藏掉。
@@ -124,8 +124,6 @@ function ViewMenuCard({ onSelect }: { onSelect: () => void }): ReactElement {
     running: view.id === 'subagents' ? subagentRunning : view.id === 'trace' ? traceRunning : false,
     count: view.id === 'artifacts' ? artifactCount : undefined
   }))
-
-  if (!session || session.draft) return <></>
 
   return (
     <div className="header-view-menu" role="menu">
@@ -177,7 +175,7 @@ function Header(): ReactElement {
       : false
   )
   const [viewMenuOpen, setViewMenuOpen] = useState(false)
-  const canShowViewMenu = Boolean(session && !session.draft)
+  const canShowViewMenu = true
 
   useEffect(() => {
     if (!canShowViewMenu) setViewMenuOpen(false)
@@ -291,6 +289,7 @@ function Welcome(): ReactElement {
   const recentWorkspaces = useAppStore((state) => state.recentWorkspaces)
   const switchWorkspace = useAppStore((state) => state.switchWorkspace)
   const scratchWorkspace = useAppStore((state) => state.scratchWorkspace)
+  const setMainView = useAppStore((state) => state.setMainView)
 
   return (
     <div className="welcome">
@@ -306,6 +305,11 @@ function Welcome(): ReactElement {
           <Icon name="folder" size={16} />
           选择工作区
         </button>
+        <div className="workbench-actions">
+          <button className="settings-ghost" onClick={() => setMainView('board')}>任务中心</button>
+          <button className="settings-ghost" onClick={() => setMainView('usage')}>全局用量</button>
+          <button className="settings-ghost" onClick={() => setMainView('memory')}>长期记忆</button>
+        </div>
         {scratchWorkspace ? (
           <button
             className="welcome-scratch"
@@ -463,7 +467,7 @@ export default function App(): ReactElement {
     return (
       <div className="app">
         <div className="app-main is-welcome">
-          <Welcome />
+          {mainView === 'board' ? <BoardPanel /> : mainView === 'usage' ? <UsagePanel /> : mainView === 'memory' ? <MemoryPanel /> : <Welcome />}
         </div>
         <SettingsPanel />
         <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} />
@@ -519,7 +523,10 @@ export default function App(): ReactElement {
                   <ArtifactsPanel />
                   <ApprovalDock />
                 </>
-              ) : mainView === 'scheduled' ? (
+              ) : mainView === 'board' ? <BoardPanel />
+              : mainView === 'usage' ? <UsagePanel />
+              : mainView === 'memory' ? <MemoryPanel />
+              : mainView === 'scheduled' ? (
                 <>
                   <ScheduledTasksPanel />
                   <ApprovalDock />

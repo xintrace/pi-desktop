@@ -7,9 +7,9 @@ tool approvals, file diffs and session history in one window, plus a browser cli
 sessions on your phone. If you use the `pi` coding agent from a terminal and want a desktop GUI, this is
 it. macOS · Electron · React · TypeScript.
 
-Latest release: **[v20261208155106.0.0](https://github.com/yixin2021/pi-harness/releases/tag/v20261208155106.0.0)** (macOS arm64, unsigned).
+Latest release: **[v20261221112953.0.0](https://github.com/xintrace/pi-desktop/releases/tag/v20261221112953.0.0)** (macOS arm64, unsigned).
 
-![Pi Desktop](docs/screenshots/en-home-20261216122142.png)
+![Pi Desktop](docs/screenshots/en-home.png)
 
 ## What is this
 
@@ -20,6 +20,14 @@ extensions and session history keep using `~/.pi/agent`.
 
 The UI is built around light/dark themes, 0.5px hairlines, compact density, and a single accent color
 used only for focus and send.
+
+## Workbench
+
+The **Task center** tracks work across projects from planning through execution and review. Open
+**Global usage** in Settings to see token and cost totals by date and model. **Long-term memory**
+lets you manage personal and workspace notes for new sessions.
+
+![Task center showing tasks grouped by status](docs/screenshots/en-task-center.png)
 
 ## pi session capabilities
 
@@ -193,7 +201,7 @@ the service to pick up server changes. `npm run web` performs the rebuild and re
 
 ## Download
 
-Grab the `.dmg` from the [latest release](https://github.com/yixin2021/pi-harness/releases/tag/v20261208155106.0.0),
+Grab the `.dmg` from the [latest release](https://github.com/xintrace/pi-desktop/releases/tag/v20261221112953.0.0),
 open it and drag **Pi Desktop** into `Applications`.
 
 The build is unsigned, so macOS will refuse the first launch. Either right-click the app and choose
@@ -376,7 +384,7 @@ Requirements:
 - A working pi agent configuration: `~/.pi/agent/models.json` plus credentials (the app does not ship API keys)
 
 ```bash
-git clone https://github.com/yixin2021/pi-harness.git pi-desktop
+git clone https://github.com/xintrace/pi-desktop.git pi-desktop
 cd pi-desktop
 npm install
 npm run dev

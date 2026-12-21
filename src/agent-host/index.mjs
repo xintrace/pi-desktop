@@ -506,6 +506,49 @@ function textOfContent(content) {
     .join('')
 }
 
+// SDK 将图片作为独立内容块写入会话；提示词里的图片标记仅供模型识别。
+function userMessageDisplay(content) {
+  const images = Array.isArray(content)
+    ? content.filter((part) => part?.type === 'image' && typeof part.data === 'string' && part.data)
+    : []
+  const original = textOfContent(content)
+  if (images.length === 0) return { text: original }
+
+  const labels = []
+  const lines = original.split('\n')
+  const marker = /^<image name="([^"]*)" \/>$/
+  // 只清理引用区的标记，保留用户正文中的同名文本。
+  const separator = lines.indexOf('---')
+  const isCommand = original.startsWith('/')
+  const start = isCommand && separator >= 0 ? separator + 1 : 0
+  const end = !isCommand && separator >= 0 ? separator : lines.length
+  for (let i = start; i < end; i++) {
+    const match = marker.exec(lines[i])
+    if (match) {
+      labels.push(match[1])
+      lines[i] = ''
+    }
+  }
+  let text = lines.join('\n')
+  if (labels.length > 0) {
+    if (separator >= 0 && !lines.slice(start, end).some((line) => line.trim())) {
+      text = isCommand ? lines.slice(0, separator).join('\n').trimEnd() : lines.slice(separator + 1).join('\n').trimStart()
+    } else {
+      text = text.replace(/\n{3,}/g, '\n\n').trim()
+    }
+  }
+  return {
+    text,
+    refs: images.map((image, index) => ({
+      id: `history-image-${index}`,
+      kind: 'image',
+      label: labels[index] || `image ${index + 1}`,
+      mimeType: image.mimeType || 'image/png',
+      dataUrl: `data:${image.mimeType || 'image/png'};base64,${image.data}`
+    }))
+  }
+}
+
 function assistantBlocks(message) {
   let text = ''
   let thinkingText = ''
@@ -805,13 +848,14 @@ function buildTranscript(agentSession) {
       flushTurn()
       if (entryIds.has(message.timestamp)) lastEntryId = entryIds.get(message.timestamp)
       transcriptTurnIndex += 1
-      const text = textOfContent(message.content)
+      const { text, refs } = userMessageDisplay(message.content)
       const itemId = nextId()
       items.push({
         kind: 'user',
         id: itemId,
         text,
         at,
+        ...(refs ? { refs } : {}),
         ...(entryIds.has(message.timestamp) ? { entryId: entryIds.get(message.timestamp) } : {})
       })
       addTrace({
@@ -1019,7 +1063,9 @@ function buildTranscript(agentSession) {
     }
   }
 
-  flushTurn()
+  // 刷新时最后一轮可能还在执行，已有的用量属于当前轮；
+  // 等 run-end 再由界面追加统计，避免在工具调用之间显示分支和统计栏。
+  if (!agentSession?.isStreaming) flushTurn()
 
   // 进程被杀时可能留下没有结果的工具调用，标注为中断而不是永久转圈
   for (const item of toolItems.values()) {
@@ -1477,14 +1523,14 @@ async function setProviderEnabled(provider, enabled) {
   return next
 }
 
-async function setDefaultModel(provider, modelId) {
+async function setDefaultModel(provider, modelId, applyToCurrent = true) {
   const settingsManager = session?.settingsManager
   if (!settingsManager) throw new Error(t('没有活动会话', 'No active session'))
   settingsManager.setDefaultModelAndProvider(provider, modelId)
   await settingsManager.flush()
   preferredDefaultModel = { provider, modelId }
   const model = runtime?.getModel(provider, modelId)
-  if (model && session) await session.setModel(model)
+  if (applyToCurrent && model && session) await session.setModel(model)
   selectedModel = toModelInfo(session?.model) ?? selectedModel
 }
 
@@ -1859,6 +1905,17 @@ async function readSubagents() {
   return { profiles }
 }
 
+function validateModelLimits(input, existing = {}) {
+  const context = input.contextWindow ?? existing.contextWindow
+  const output = input.maxTokens ?? existing.maxTokens
+  if (context !== undefined && (!Number.isInteger(context) || context < 1024 || context > 10_000_000))
+    throw new Error(t('上下文窗口须为 1,024 至 10,000,000 的整数', 'Context window must be an integer between 1,024 and 10,000,000'))
+  if (output !== undefined && (!Number.isInteger(output) || output < 1))
+    throw new Error(t('最大输出须为正整数', 'Max output must be a positive integer'))
+  if (context !== undefined && output !== undefined && output > context)
+    throw new Error(t('最大输出不能超过上下文窗口', 'Max output cannot exceed the context window'))
+}
+
 async function addModelEntry(command) {
   const { getAgentDir } = await ensureSdk()
   const agentDir = getAgentDir()
@@ -1877,6 +1934,7 @@ async function addModelEntry(command) {
       )
     )
   if (!modelId) throw new Error(t('缺少模型 id', 'Model id is required'))
+  validateModelLimits(command)
 
   let provider = data.providers[providerId]
   if (!provider) {
@@ -1941,12 +1999,11 @@ async function addProviderEntry(command) {
       )
     )
   const models = Array.isArray(command.models) ? command.models : []
-  if (models.length === 0) throw new Error(t('至少添加一个模型', 'Add at least one model'))
-
   const seen = new Set()
   const entries = models.map((model) => {
     const id = String(model?.id ?? '').trim()
     if (!id) throw new Error(t('模型 id 不能为空', 'Model id cannot be empty'))
+    validateModelLimits(model)
     if (seen.has(id)) throw new Error(t(`模型 ${id} 重复`, `Duplicate model ${id}`))
     seen.add(id)
     return {
@@ -3351,10 +3408,27 @@ async function updateModelEntry(command) {
   const provider = data?.providers?.[command.provider]
   const model = provider?.models?.find((item) => item.id === command.id)
   if (!model) throw new Error(t('没有找到这个模型', 'Model not found'))
+  validateModelLimits(command, model)
   if (typeof command.name === 'string' && command.name.trim()) model.name = command.name.trim()
   if (Number(command.contextWindow) > 0) model.contextWindow = Number(command.contextWindow)
   if (Number(command.maxTokens) > 0) model.maxTokens = Number(command.maxTokens)
   if (typeof command.reasoning === 'boolean') model.reasoning = command.reasoning
+  writePrivateFileAtomic(file, `${JSON.stringify(data, null, 2)}\n`)
+  runtime = null
+  await ensureRuntime()
+}
+
+async function removeModelEntry(command) {
+  const { getAgentDir } = await ensureSdk()
+  const file = join(getAgentDir(), 'models.json')
+  if (!existsSync(file)) throw new Error(t('还没有 models.json', 'No models.json yet'))
+  const data = JSON.parse(readFileSync(file, 'utf8'))
+  const provider = data?.providers?.[command.provider]
+  const index = Array.isArray(provider?.models)
+    ? provider.models.findIndex((model) => model.id === command.id)
+    : -1
+  if (index < 0) throw new Error(t('没有找到这个模型', 'Model not found'))
+  provider.models.splice(index, 1)
   writePrivateFileAtomic(file, `${JSON.stringify(data, null, 2)}\n`)
   runtime = null
   await ensureRuntime()
@@ -3928,6 +4002,9 @@ function buildAuthProviders() {
   const modelsJsonKeys = modelsJsonApiKeyProviders()
   const out = []
   for (const provider of runtime.getProviders()) {
+    // 模型设置用于聊天；图片、分类等专用供应商不显示在账户列表中。
+    const models = provider.getAllModels?.() ?? []
+    if (models.length > 0 && !models.some((model) => (model.type ?? 'chat') === 'chat')) continue
     const methods = authMethodsOfProvider(provider)
     if (methods.length === 0) continue
     let status
@@ -4652,6 +4729,12 @@ async function startPiSession({
   await ensureToolPath()
 
   // 内置 pi-subagents 不会被 SDK 自动发现，需要显式把包目录加进扩展加载路径。
+  const savedMemories = readJsonFile(join(agentDir, 'desktop-memories.json'))
+  const memoryContext = savedMemories?.useMemories !== false && Array.isArray(savedMemories?.memories)
+    ? savedMemories.memories.filter(m => typeof m.content === 'string' && m.scope === 'workspace' && m.workspace === cwd)
+      .concat(savedMemories.memories.filter(m => typeof m.content === 'string' && m.scope === 'user'))
+      .map(m => m.content).join('\n').slice(0, 12000)
+    : ''
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
@@ -4661,9 +4744,13 @@ async function startPiSession({
           additionalExtensionPaths: [PI_SUBAGENTS_PACKAGE_DIR],
           extensionsOverride: (result) =>
             dedupeSubagentExtensions(result, join(PI_SUBAGENTS_PACKAGE_DIR, 'bundle', 'index.js')),
-          appendSystemPromptOverride: (base) => [...base, BUILTIN_SUBAGENTS_DELEGATION_PROMPT]
         }
-      : {})
+      : {}),
+    appendSystemPromptOverride: (base) => [
+      ...base,
+      ...(BUILTIN_SUBAGENTS_ENABLED ? [BUILTIN_SUBAGENTS_DELEGATION_PROMPT] : []),
+      ...(memoryContext ? [`用户保存的长期记忆：\n${memoryContext}`] : [])
+    ]
   })
   await resourceLoader.reload()
   settingsManager.applyOverrides({ retry: { enabled: true, maxRetries: 5 } })
@@ -5732,6 +5819,12 @@ async function handlePi(command) {
       send({ type: 'settings', snapshot: await buildSettingsSnapshot() })
       break
     }
+    case 'remove-model': {
+      await removeModelEntry(command)
+      send({ type: 'models', models: visibleModels(), current: selectedModel ?? undefined })
+      send({ type: 'settings', snapshot: await buildSettingsSnapshot() })
+      break
+    }
     case 'install-skill': {
       const dest = await installSkillFromSource(command.source)
       send({ type: 'notice', level: 'info', text: `技能已安装到 ${dest}` })
@@ -5751,8 +5844,23 @@ async function handlePi(command) {
       send({ type: 'settings', snapshot: await buildSettingsSnapshot() })
       break
     }
+    case 'test-model': {
+      try {
+        const rt = await ensureRuntime()
+        const model = rt.getModel(command.provider, command.id)
+        if (!model) throw new Error('没有找到这个模型')
+        const response = await rt.completeSimple(model, {
+          messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply OK.' }], timestamp: Date.now() }]
+        }, { maxTokens: 32, timeoutMs: 15000, signal: AbortSignal.timeout(15000), cacheRetention: 'none' })
+        if (response.stopReason === 'error' || response.stopReason === 'aborted') throw new Error(response.errorMessage || '模型请求失败')
+        send({ type: 'model-test-result', provider: command.provider, id: command.id })
+      } catch (error) {
+        send({ type: 'model-test-result', provider: command.provider, id: command.id, error: String(error instanceof Error ? error.message : error) })
+      }
+      break
+    }
     case 'set-default-model': {
-      await setDefaultModel(command.provider, command.modelId)
+      await setDefaultModel(command.provider, command.modelId, command.applyToCurrent !== false)
       send({ type: 'status', model: selectedModel ?? undefined })
       send({ type: 'settings', snapshot: await buildSettingsSnapshot() })
       break

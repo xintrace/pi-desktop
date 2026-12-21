@@ -259,7 +259,7 @@ function PermissionMenu(): ReactElement {
           <div className="popover permission-popover" role="dialog" aria-label="工具权限">
             <div className="permission-head">
               <span className="permission-head-icon">
-                <Icon name="sliders" size={14} />
+                <Icon name="key" size={14} />
               </span>
               <span className="permission-head-main">
                 <span className="permission-head-title">工具权限</span>

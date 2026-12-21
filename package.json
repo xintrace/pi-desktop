@@ -1,14 +1,14 @@
 {
   "name": "pi-desktop",
-  "version": "20261213204948.0.0",
+  "version": "20261221112953.0.0",
   "private": true,
   "description": "A macOS desktop client for the pi coding agent",
   "main": "out/main/index.js",
   "repository": {
     "type": "git",
-    "url": "https://github.com/yixin2021/pi-harness.git"
+    "url": "https://github.com/xintrace/pi-desktop.git"
   },
-  "homepage": "https://github.com/yixin2021/pi-harness#readme",
+  "homepage": "https://github.com/xintrace/pi-desktop#readme",
   "engines": {
     "node": ">=22.19"
   },
@@ -116,8 +116,8 @@
     "publish": [
       {
         "provider": "github",
-        "owner": "yixin2021",
-        "repo": "pi-harness",
+        "owner": "xintrace",
+        "repo": "pi-desktop",
         "releaseType": "release"
       }
     ]

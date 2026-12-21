@@ -281,7 +281,9 @@ function sortTasks(): void {
   })
 }
 
-function runTask(task: ScheduledTaskRecord): Promise<{ sessionFile: string | null }> {
+function runTask(task: Pick<ScheduledTaskRecord, 'target' | 'instruction'>, onSession?: (file: string) => void,
+  onProgress?: (progress: { completed: number; total: number }, currentStep?: string) => void, signal?: AbortSignal
+): Promise<{ sessionFile: string | null }> {
   const config = options
   if (!config) return Promise.reject(new Error('定时任务未初始化'))
   return new Promise((resolveRun, rejectRun) => {
@@ -295,6 +297,7 @@ function runTask(task: ScheduledTaskRecord): Promise<{ sessionFile: string | nul
     const complete = (): void => {
       if (completed) return
       completed = true
+      signal?.removeEventListener('abort', onAbort)
       if (doneTimer) clearTimeout(doneTimer)
       activeSupervisors.delete(supervisor)
       supervisor.dispose()
@@ -311,6 +314,7 @@ function runTask(task: ScheduledTaskRecord): Promise<{ sessionFile: string | nul
       // 等 host 确认权限已恢复；host 已退出时用超时兜底
       doneTimer = setTimeout(complete, 400)
     }
+    function onAbort(): void { finish('任务已停止') }
     const supervisor = new AgentSupervisor({
       hostPath: config.hostPath,
       settingsPath: config.settingsPath,
@@ -330,6 +334,7 @@ function runTask(task: ScheduledTaskRecord): Promise<{ sessionFile: string | nul
         }
         if (event.type === 'session') {
           sessionFile = event.session.file
+          if (sessionFile) onSession?.(sessionFile)
           restorePermission = event.permission ?? 'ask'
           if (!prompted) {
             prompted = true
@@ -340,6 +345,16 @@ function runTask(task: ScheduledTaskRecord): Promise<{ sessionFile: string | nul
         }
         if (event.type === 'session-meta') {
           if (event.session.file) sessionFile = event.session.file
+          if (sessionFile) onSession?.(sessionFile)
+          return
+        }
+        if (event.type === 'working-state') {
+          const items = event.todos?.todos ?? event.plan?.plan ?? []
+          if (items.length) {
+            const current = items.find(item => item.status === 'in_progress')
+            onProgress?.({ completed: items.filter(item => item.status === 'completed').length, total: items.length },
+              current ? ('content' in current ? current.content : current.step) : undefined)
+          }
           return
         }
         if (event.type === 'run-end') {
@@ -354,11 +369,19 @@ function runTask(task: ScheduledTaskRecord): Promise<{ sessionFile: string | nul
       }
     })
     activeSupervisors.add(supervisor)
+    signal?.addEventListener('abort', onAbort, { once: true })
     const timeout = setTimeout(() => finish('执行超过 15 分钟，已终止'), RUN_TIMEOUT_MS)
     timeout.unref()
     supervisor.start(task.target.workspace)
     supervisor.send({ type: 'init', cwd: task.target.workspace })
   })
+}
+
+export function runWorkspaceTask(workspace: string, instruction: string, onSession: (file: string) => void,
+  onProgress: (progress: { completed: number; total: number }, currentStep?: string) => void, signal?: AbortSignal
+): Promise<{ sessionFile: string | null }> {
+  if (signal?.aborted) return Promise.reject(new Error('任务已停止'))
+  return runTask({ target: { workspace: assertWorkspace(workspace), sessionFile: null }, instruction }, onSession, onProgress, signal)
 }
 
 async function fire(task: ScheduledTaskRecord): Promise<void> {

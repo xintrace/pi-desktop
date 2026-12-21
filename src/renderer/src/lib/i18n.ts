@@ -16,6 +16,33 @@ const MARKET_TAGS: Record<string, string> = {
 }
 
 const DICT: Record<string, string> = {
+  '任务中心': 'Task center',
+  '全局用量': 'Global usage',
+  '长期记忆': 'Long-term memory',
+  '需处理': 'Needs attention',
+  '新建记忆': 'New memory',
+  '编辑记忆': 'Edit memory',
+  '个人记忆': 'Personal memory',
+  '工作区记忆': 'Workspace memory',
+  '在新会话中使用记忆': 'Use memory in new sessions',
+  '管理个人和工作区记忆，供新会话参考。': 'Manage personal and workspace memories for new sessions.',
+  '优先载入工作区记忆，最多 12,000 字符。': 'Workspace memories are loaded first, up to 12,000 characters.',
+  '在所有工作区的会话中使用。': 'Used in sessions across all workspaces.',
+  '仅在对应工作区的会话中使用。': 'Used only in sessions in the selected workspace.',
+  '按模型统计': 'By model',
+  '已保存会话': 'Saved sessions',
+  '正在统计用量…': 'Calculating usage…',
+  '暂无用量记录': 'No usage records',
+  '统计时间范围': 'Time range',
+  '每日 Token': 'Daily tokens',
+  '请求次数': 'Requests',
+  '缓存写入': 'Cache writes',
+  '记录费用': 'Recorded cost',
+  '执行中': 'Running',
+  '待确认': 'Needs review',
+  '暂无任务': 'No tasks',
+  '确认完成': 'Mark complete',
+  '暂无记录': 'No records',
   '复制授权链接': 'Copy authorization link',
   '授权完成后浏览器会跳到本机的回调地址；如果打不开，请把地址栏里的完整 URL 复制回来粘贴到下面。': 'After authorizing, the browser redirects to a local callback URL. If it does not open, copy the full URL from the address bar and paste it below.',
   '粘贴密钥后按 Enter': 'Paste the key and press Enter',
@@ -1294,6 +1321,7 @@ const DICT: Record<string, string> = {
 }
 
 const RULES: Array<[RegExp, (match: RegExpMatchArray) => string]> = [
+  [/^(\d+) 个任务$/, (m) => `${m[1]} ${m[1] === '1' ? 'task' : 'tasks'}`],
   // 插件市场标签：扩展 · 技能
   [/^(扩展|包|技能|主题|提示词)(?: · (扩展|包|技能|主题|提示词))*$/, (m) =>
     m[0]

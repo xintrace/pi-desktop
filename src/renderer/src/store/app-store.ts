@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { MainView } from '../lib/views'
 import type { Locale } from '../lib/i18n'
 import {
   applyThemePreset,
@@ -401,6 +402,8 @@ export interface AppState {
   settings: SettingsSnapshot | null
   settingsLoading: boolean
   settingsBusy: boolean
+  modelTests: Record<string, { pending: boolean; error?: string }>
+  testModel: (provider: string, id: string) => void
   installingSource: string | null
   removingSource: string | null
   packageUpdates: PackageUpdateInfo[]
@@ -422,7 +425,7 @@ export interface AppState {
   /** 内置终端面板高度（像素） */
   terminalHeight: number
   /** 主区域当前显示：对话 / 执行轨迹 / 本会话产物 */
-  mainView: 'chat' | 'trace' | 'tree' | 'subagents' | 'tasks' | 'artifacts' | 'scheduled'
+  mainView: MainView
   /** 当前会话树；切到树视图时按需拉取 */
   sessionTree: SessionTreeEntryInfo[]
   sessionTreeLoading: boolean
@@ -521,7 +524,7 @@ export interface AppState {
   setLocale: (locale: Locale) => void
   setNotificationsEnabled: (enabled: boolean) => void
   setNotificationPreferences: (patch: Partial<NotificationPreferences>) => void
-  setDefaultModel: (model: ModelInfo) => void
+  setDefaultModel: (model: ModelInfo, applyToCurrent?: boolean) => void
   /** 打开设置；可指定要定位的页签 */
   openSettings: (tab?: string) => void
   closeSettings: () => void
@@ -558,6 +561,7 @@ export interface AppState {
   /** 探测供应商提供的模型列表；结果通过 discovered-models 事件回来 */
   discoverModels: (input: { baseUrl: string; api?: string; apiKey?: string }) => void
   removeProvider: (provider: string) => void
+  removeModel: (provider: string, id: string) => void
   addSkill: (input: { name: string; description: string; body: string }) => void
   addSubagent: (input: {
     name: string
@@ -634,7 +638,7 @@ export interface AppState {
   /** 收起 / 展开侧栏 */
   toggleSidebar: () => void
   /** 在对话、执行轨迹、子代理、任务与产物之间切换 */
-  setMainView: (view: 'chat' | 'trace' | 'tree' | 'subagents' | 'tasks' | 'artifacts' | 'scheduled') => void
+  setMainView: (view: MainView) => void
   /** 发送 ! / !! 用户命令 */
   runBashCommand: (command: string, excludeFromContext?: boolean) => void
   /** 回答扩展 ctx.ui 请求 */
@@ -1539,6 +1543,9 @@ export const useAppStore = create<AppState>((set, get) => {
             settingsError: null
           })
           break
+        case 'model-test-result':
+          set(state => ({ modelTests: { ...state.modelTests, [JSON.stringify([event.provider, event.id])]: { pending: false, error: event.error } } }))
+          break
         case 'package-updates':
           set({
             packageUpdates: event.updates,
@@ -2333,6 +2340,13 @@ export const useAppStore = create<AppState>((set, get) => {
     settings: null,
     settingsLoading: false,
     settingsBusy: false,
+    modelTests: {},
+    testModel(provider, id) {
+      const workspace = get().active
+      if (!workspace) return
+      set(state => ({ modelTests: { ...state.modelTests, [JSON.stringify([provider, id])]: { pending: true } } }))
+      window.pi.send(workspace, { type: 'test-model', provider, id }, currentChannelFor())
+    },
     installingSource: null,
     removingSource: null,
     packageUpdates: [],
@@ -3522,6 +3536,10 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     setMainView(view) {
+      if (view === 'usage' || view === 'memory') {
+        get().openSettings(view)
+        return
+      }
       set({ mainView: view, ...(view === 'subagents' ? {} : { subagentFocusRunId: null }) })
       if (view === 'tree') get().loadSessionTree()
     },
@@ -4226,15 +4244,15 @@ export const useAppStore = create<AppState>((set, get) => {
       void window.pi.updateSettings({ notificationPreferences })
     },
 
-    setDefaultModel(model) {
+    setDefaultModel(model, applyToCurrent = true) {
       const workspace = get().active
       if (!workspace) return
       const defaultModel = { provider: model.provider, modelId: model.id }
-      window.pi.send(workspace, { type: 'set-default-model', provider: model.provider, modelId: model.id })
-      patchSlice(currentChannelFor(), { currentModel: model })
+      window.pi.send(workspace, { type: 'set-default-model', provider: model.provider, modelId: model.id, applyToCurrent })
+      if (applyToCurrent) patchSlice(currentChannelFor(), { currentModel: model })
       set((state) => ({
         settings: state.settings
-          ? { ...state.settings, defaultModel, currentModel: model }
+          ? { ...state.settings, defaultModel, ...(applyToCurrent ? { currentModel: model } : {}) }
           : state.settings
       }))
     },
@@ -4327,6 +4345,13 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!workspace) return
       set({ settingsBusy: true })
       window.pi.send(workspace, { type: 'remove-provider', provider })
+    },
+
+    removeModel(provider, id) {
+      const workspace = get().active
+      if (!workspace) return
+      set({ settingsBusy: true })
+      window.pi.send(workspace, { type: 'remove-model', provider, id })
     },
 
     addSkill(input) {

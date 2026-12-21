@@ -24,6 +24,7 @@ function lucide(children: ReactElement, strokeWidth = LUCIDE_STROKE): ReactEleme
 }
 
 const paths: Record<string, ReactElement> = {
+  chart: <><path d="M2.8 2.8v10.4h10.4M5.5 10.7V7.5M8.5 10.7V4.8M11.5 10.7V6.3" /></>,
   plus: <path d="M8 3.2v9.6M3.2 8h9.6" />,
   // 跳到最新消息
   'arrow-down': <path d="M8 3v9.6M4.4 9 8 12.7l3.6-3.7" />,

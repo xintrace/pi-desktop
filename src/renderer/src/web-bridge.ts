@@ -439,6 +439,9 @@ export function installWebBridge(): void {
         body: JSON.stringify(input)
       })
     },
+    async workbench() { return api('/api/workbench') },
+    async updateWorkbench(action) { return api('/api/workbench', { method: 'POST', body: JSON.stringify(action) }) },
+    async usageReport(days) { return api(`/api/usage-report?days=${encodeURIComponent(days)}`) },
     async scheduledTasks() {
       return api('/api/scheduled-tasks')
     },

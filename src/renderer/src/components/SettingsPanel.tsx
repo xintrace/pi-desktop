@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 import type {
   ArchivedSession,
   CompactStrategy,
@@ -18,6 +19,7 @@ import { AppearanceSettings } from './settings/AppearanceSettings'
 import { RemoteAccessSettings } from './settings/RemoteAccessSettings'
 import { PiLogo } from './PiLogo'
 import { UpdateNotesDialog } from './UpdateNotesDialog'
+import { MemoryPanel, UsagePanel } from './WorkbenchPanels'
 import { IS_APPLE_PLATFORM, shortcutKeys } from '../lib/shortcut-labels'
 
 type Tab =
@@ -26,6 +28,8 @@ type Tab =
   | 'remote'
   | 'shortcuts'
   | 'models'
+  | 'usage'
+  | 'memory'
   | 'skills'
   | 'subagents'
   | 'plugin-manage'
@@ -41,6 +45,8 @@ const TABS: Array<{ id: Tab; label: string; icon: string }> = [
   { id: 'remote', label: '远程访问', icon: 'globe' },
   { id: 'shortcuts', label: '快捷键', icon: 'command' },
   { id: 'models', label: '模型', icon: 'cpu' },
+  { id: 'usage', label: '全局用量', icon: 'chart' },
+  { id: 'memory', label: '长期记忆', icon: 'sparkle' },
   { id: 'skills', label: '技能', icon: 'book' },
   { id: 'subagents', label: '子代理', icon: 'users' },
   { id: 'mcp', label: 'MCP', icon: 'plug' },
@@ -79,6 +85,14 @@ function baseUrlIssue(value: string): string | null {
   const baseUrl = value.trim()
   if (!baseUrl) return '请填写 baseUrl'
   if (!/^https?:\/\/[^\s]+$/i.test(baseUrl)) return 'baseUrl 需要以 http:// 或 https:// 开头'
+  return null
+}
+
+function modelLimitsIssue(context: string, output: string): string | null {
+  const c = Number(context), o = Number(output)
+  if (context.trim() && (!Number.isInteger(c) || c < 1024 || c > 10_000_000)) return '上下文窗口须为 1,024 至 10,000,000 的整数'
+  if (output.trim() && (!Number.isInteger(o) || o < 1)) return '最大输出须为正整数'
+  if (context.trim() && output.trim() && o > c) return '最大输出不能超过上下文窗口'
   return null
 }
 
@@ -498,6 +512,94 @@ function GeneralTab(): ReactElement {
   )
 }
 
+function DefaultModelPicker({ models, selected, disabled, onSelect }: {
+  models: ModelInfo[]
+  selected?: ModelInfo
+  disabled: boolean
+  onSelect: (model: ModelInfo) => void
+}): ReactElement {
+  const trigger = useRef<HTMLButtonElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [position, setPosition] = useState({ top: 0, left: 0, width: 360, maxHeight: 360, transform: '' })
+
+  const place = (): void => {
+    const rect = trigger.current?.getBoundingClientRect()
+    if (!rect) return
+    const width = Math.min(360, window.innerWidth - 16)
+    const below = window.innerHeight - rect.bottom - 12
+    const above = rect.top - 12
+    const useAbove = below < 240 && above > below
+    const maxHeight = Math.max(80, Math.min(380, useAbove ? above : below))
+    setPosition({
+      width,
+      left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
+      top: useAbove ? rect.top - 4 : rect.bottom + 4,
+      maxHeight,
+      transform: useAbove ? 'translateY(-100%)' : ''
+    })
+  }
+  useEffect(() => {
+    if (!open) return
+    const onPointer = (event: PointerEvent): void => {
+      if (!trigger.current?.contains(event.target as Node) && !popup.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setOpen(false)
+        trigger.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', onPointer, true)
+    document.addEventListener('keydown', onKey, true)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointer, true)
+      document.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [open])
+
+  const groups = new Map<string, ModelInfo[]>()
+  for (const model of models) {
+    if (!`${model.provider} ${model.name} ${model.id}`.toLowerCase().includes(query.toLowerCase().trim())) continue
+    groups.set(model.provider, [...(groups.get(model.provider) ?? []), model])
+  }
+  return <>
+    <button ref={trigger} className="model-default-trigger" type="button" disabled={disabled}
+      aria-label="选择默认模型" aria-haspopup="dialog" aria-expanded={open}
+      onClick={() => { if (!open) { setQuery(''); place() }; setOpen(!open) }}>
+      {selected ? <ProviderIcon provider={selected.provider} modelId={selected.id} modelName={selected.name} size={16} /> : <Icon name="cpu" size={15} />}
+      <span>{selected?.name || selected?.id || (models.length ? '选择默认模型' : '暂无可用模型')}</span>
+      <Icon name="chevron-down" size={12} />
+    </button>
+    {open ? createPortal(
+      <div ref={popup} className="popover model-default-popup" role="dialog" aria-label="选择默认模型" style={position}>
+        <input className="popover-search" placeholder="搜索模型" value={query} autoFocus onChange={(event) => setQuery(event.target.value)} />
+        <div className="popover-list">
+          {[...groups].map(([provider, items]) => <div key={provider}>
+            <div className="popover-group">{provider}</div>
+            {items.map((model) => {
+              const active = selected?.provider === model.provider && selected.id === model.id
+              return <button className={`popover-item ${active ? 'is-active' : ''}`} type="button" key={model.id}
+                onClick={() => { onSelect(model); setOpen(false); trigger.current?.focus() }}>
+                <span className="popover-item-main"><ProviderIcon provider={model.provider} modelId={model.id} modelName={model.name} size={15} />
+                  <span className="popover-item-name">{model.name || model.id}</span></span>
+                {active ? <Icon name="check" size={14} /> : null}
+              </button>
+            })}
+          </div>)}
+          {groups.size === 0 ? <div className="popover-empty">没有匹配的模型</div> : null}
+        </div>
+      </div>, document.body
+    ) : null}
+  </>
+}
+
 function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
   const setDefaultModel = useAppStore((state) => state.setDefaultModel)
   const setModelEnabled = useAppStore((state) => state.setModelEnabled)
@@ -505,6 +607,9 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
   const addModel = useAppStore((state) => state.addModel)
   const addProvider = useAppStore((state) => state.addProvider)
   const updateModel = useAppStore((state) => state.updateModel)
+  const removeModel = useAppStore((state) => state.removeModel)
+  const testModel = useAppStore((state) => state.testModel)
+  const modelTests = useAppStore((state) => state.modelTests)
   const updateProvider = useAppStore((state) => state.updateProvider)
   const removeProvider = useAppStore((state) => state.removeProvider)
   const startLogin = useAppStore((state) => state.startLogin)
@@ -513,6 +618,8 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
   const defaultModel = snapshot.defaultModel
   const [query, setQuery] = useState('')
   const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({})
+  const [managedProvider, setManagedProvider] = useState<{ id: string; view: 'models' | 'config' } | null>(null)
+  const [deleteModelKey, setDeleteModelKey] = useState<string | null>(null)
   const discoverModels = useAppStore((state) => state.discoverModels)
   const discovery = useAppStore((state) => state.modelDiscovery)
 
@@ -534,7 +641,7 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
           name: model.name ?? '',
           contextWindow: model.contextWindow ? String(model.contextWindow) : '',
           maxTokens: model.maxTokens ? String(model.maxTokens) : '',
-          reasoning: true
+          reasoning: false
         }
       ]
     })
@@ -548,7 +655,7 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
         name: model.name ?? '',
         contextWindow: model.contextWindow ? String(model.contextWindow) : '',
         maxTokens: model.maxTokens ? String(model.maxTokens) : '',
-        reasoning: true
+        reasoning: false
       }))
     )
   }
@@ -574,7 +681,7 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
   const [editingProvider, setEditingProvider] = useState<string | null>(null)
   const [providerForm, setProviderForm] = useState({ api: 'openai-completions', baseUrl: '', apiKey: '' })
   const [addingTo, setAddingTo] = useState<string | null>(null)
-  const [modelForm, setModelForm] = useState({ id: '', name: '', contextWindow: '', maxTokens: '', reasoning: true })
+  const [modelForm, setModelForm] = useState({ id: '', name: '', contextWindow: '128000', maxTokens: '32000', reasoning: false })
   const [editModel, setEditModel] = useState<{
     provider: string
     id: string
@@ -589,7 +696,7 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
   const [authProviderId, setAuthProviderId] = useState('')
   const [providerQuery, setProviderQuery] = useState('')
   const [newProviderModels, setNewProviderModels] = useState([
-    { id: '', name: '', contextWindow: '', maxTokens: '', reasoning: true }
+    { id: '', name: '', contextWindow: '128000', maxTokens: '32000', reasoning: false }
   ])
 
   useEffect(() => {
@@ -612,9 +719,9 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
   const emptyModelForm = (): { id: string; name: string; contextWindow: string; maxTokens: string; reasoning: boolean } => ({
     id: '',
     name: '',
-    contextWindow: '',
-    maxTokens: '',
-    reasoning: true
+    contextWindow: '128000',
+    maxTokens: '32000',
+    reasoning: false
   })
 
   const providerModels = (providerId: string): ModelInfo[] =>
@@ -657,7 +764,36 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
   const providerModelCount = (providerId: string): number =>
     snapshot.models.filter((model) => model.provider === providerId).length
 
+  const availableModels = snapshot.models.filter((model) => model.enabled !== false && model.auth !== false)
+  const selectedDefault = availableModels.find((model) => model.provider === defaultModel?.provider && model.id === defaultModel.modelId)
+  const closeManager = (): void => {
+    setManagedProvider(null)
+    setEditingProvider(null)
+    setAddingTo(null)
+    setMenuFor(null)
+    setQuery('')
+    setDeleteModelKey(null)
+  }
+  const openManager = (provider: ProviderInfo, view: 'models' | 'config'): void => {
+    setQuery('')
+    setManagedProvider({ id: provider.id, view })
+    setExpandedProviders((items) => ({ ...items, [provider.id]: true }))
+    if (view === 'config' && provider.api !== 'sdk') startEditProvider(provider)
+  }
+
+  useEffect(() => {
+    if (!managedProvider) return
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !editModel && !menuFor) closeManager()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [managedProvider, editModel, menuFor])
+
   const openProviderLogin = (providerId = ''): void => {
+    setManagedProvider(null)
+    setEditingProvider(null)
+    setMenuFor(null)
     setAddProviderMode('login')
     setAuthProviderId(providerId)
     setProviderQuery('')
@@ -697,10 +833,11 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
       ...(providerForm.apiKey.trim() ? { apiKey: providerForm.apiKey.trim() } : {})
     })
     setEditingProvider(null)
+    if (managedProvider?.view === 'config') setManagedProvider(null)
   }
 
   const saveModel = (providerId: string): void => {
-    if (!modelForm.id.trim()) return
+    if (!modelForm.id.trim() || modelLimitsIssue(modelForm.contextWindow, modelForm.maxTokens)) return
     const existing = snapshot.providers.find((item) => item.id === providerId && item.api !== 'sdk')
     addModel({
       provider: providerId,
@@ -713,7 +850,7 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
         ? {}
         : { baseUrl: '', api: 'openai-completions' })
     })
-    setModelForm({ id: '', name: '', contextWindow: '', maxTokens: '', reasoning: true })
+    setModelForm({ id: '', name: '', contextWindow: '128000', maxTokens: '32000', reasoning: false })
     setAddingTo(null)
   }
 
@@ -727,7 +864,10 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
     const urlIssue = baseUrlIssue(newProvider.baseUrl)
     if (urlIssue) return urlIssue
     const models = newProviderModels.filter((model) => model.id.trim())
-    if (models.length === 0) return '至少添加一个模型 id'
+    for (const model of models) {
+      const issue = modelLimitsIssue(model.contextWindow, model.maxTokens)
+      if (issue) return `${model.id}：${issue}`
+    }
     const duplicate = models
       .map((model) => model.id.trim())
       .find((id, index, list) => list.indexOf(id) !== index)
@@ -738,7 +878,7 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
   const createProvider = (): void => {
     const models = newProviderModels.filter((model) => model.id.trim())
     if (newProviderIssue) return
-    if (!newProvider.id.trim() || !newProvider.baseUrl.trim() || models.length === 0) return
+    if (!newProvider.id.trim() || !newProvider.baseUrl.trim()) return
     addProvider({
       provider: newProvider.id.trim(),
       baseUrl: newProvider.baseUrl.trim(),
@@ -760,8 +900,8 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
   return (
     <>
       <SectionHead
-        title="供应商与模型"
-        hint={`${snapshot.providers.length} 个供应商 · ${snapshot.models.length} 个模型 · 开关控制模型是否出现在选择器`}
+        title="模型"
+        hint="配置模型供应商，并选择新会话默认使用的模型。"
         action={
           <div className="settings-actions">
             <button className="settings-ghost" type="button" onClick={openAddProvider}>
@@ -773,6 +913,19 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
           </div>
         }
       />
+
+      <div className="model-default-row">
+        <div className="settings-row-main">
+          <div className="settings-row-title">默认模型</div>
+          <div className="settings-row-sub">新会话使用此模型，会话内可单独切换。</div>
+        </div>
+        <DefaultModelPicker models={availableModels} selected={selectedDefault} disabled={busy || availableModels.length === 0}
+          onSelect={(model) => setDefaultModel(model, false)} />
+      </div>
+      <div className="model-provider-heading">
+        <div className="settings-row-title">供应商</div>
+        <div className="settings-row-sub">已配置 {snapshot.providers.filter((provider) => provider.auth).length} 个 · {availableModels.length} 个可用模型</div>
+      </div>
 
       {extraAuthProviders.length > 0 ? (
         <>
@@ -1191,7 +1344,7 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
                     <div className="settings-form-footer">
                       {/* 缺什么就说什么：按钮可用但表单不完整时，用户最需要这一行 */}
                       <p className={`settings-form-hint ${newProviderIssue ? 'is-warn' : ''}`}>
-                        {newProviderIssue ?? '供应商与所有模型会一起写入 models.json；新会话生效。'}
+                        {newProviderIssue ?? '模型可以稍后添加；配置会写入 models.json。'}
                       </p>
                       <button
                         className="settings-button"
@@ -1212,7 +1365,7 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
       ) : null}
 
       {editModel ? (
-        <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && setEditModel(null)}>
+        <div className="modal-overlay model-edit-overlay" onMouseDown={(event) => event.target === event.currentTarget && setEditModel(null)}>
           <div className="modal add-modal" role="dialog" aria-label="编辑模型">
             <div className="modal-head">
               <span className="modal-title">编辑模型</span>
@@ -1232,10 +1385,10 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
                   </label>
                 </div>
                 <div className="settings-form-footer">
-                  <p className="settings-form-hint mono">{editModel.provider}/{editModel.id}</p>
+                  <p className="settings-form-hint mono">{modelLimitsIssue(editModel.contextWindow, editModel.maxTokens) || `${editModel.provider}/${editModel.id}`}</p>
                   <div className="settings-actions">
                     <button className="settings-ghost" type="button" onClick={() => setEditModel(null)}>取消</button>
-                    <button className="settings-button" type="button" disabled={busy} onClick={() => {
+                    <button className="settings-button" type="button" disabled={busy || !!modelLimitsIssue(editModel.contextWindow, editModel.maxTokens)} onClick={() => {
                       updateModel({
                         provider: editModel.provider,
                         id: editModel.id,
@@ -1254,22 +1407,60 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
         </div>
       ) : null}
 
-      {snapshot.models.length > 8 ? (
-        <div className="settings-toolbar">
-          <input className="settings-input is-search" placeholder="按模型名称 / id 过滤" value={query} onChange={(event) => setQuery(event.target.value)} />
-          <span className="settings-toolbar-count">{snapshot.models.length}</span>
-        </div>
-      ) : null}
-
       <div className="provider-groups">
         {snapshot.providers.map((provider) => {
+          const models = snapshot.models.filter((model) => model.provider === provider.id)
+          const providerOn = provider.enabled !== 'off'
+          return (
+            <div className="provider-group model-provider-card" key={provider.id}>
+              <div className="model-provider-card-head">
+                <div className="model-provider-icon"><ProviderIcon provider={provider.id} size={22} /></div>
+                <div className="provider-group-main">
+                  <div className="settings-row-title">{provider.name || provider.id}</div>
+                  <div className="settings-row-sub">{provider.api === 'sdk' ? `内置供应商 · ${models.length} 个模型` : provider.baseUrl || '未设置 Base URL'}</div>
+                </div>
+                <span className={`tag ${provider.auth ? 'is-accent' : 'is-warn'}`}>{provider.auth ? '已配置' : '未配置'}</span>
+                <button className={`switch ${providerOn ? 'is-on' : ''}`} type="button" aria-label={`${provider.id} 启用状态`} aria-pressed={providerOn} disabled={busy || models.length === 0} onClick={() => setProviderEnabled(provider.id, !providerOn)}><span /></button>
+              </div>
+              <div className="model-provider-chips">
+                {models.slice(0, 8).map((model) => <span className={`tag ${model.enabled === false ? 'is-dimmed' : ''}`} key={model.id}>{model.name || model.id}</span>)}
+                {models.length > 8 ? <span className="tag">+{models.length - 8}</span> : null}
+                {models.length === 0 ? <span className="settings-row-sub">暂无模型</span> : null}
+              </div>
+              <div className="model-provider-card-foot">
+                <span className="settings-row-sub">{provider.hasApiKey ? 'API Key 已保存' : provider.auth ? '凭据已配置' : '尚未配置凭据'}</span>
+                <div className="settings-actions">
+                  <button className="settings-ghost" type="button" onClick={() => openManager(provider, 'models')}>模型</button>
+                  <button className="settings-ghost" type="button" onClick={() => openManager(provider, 'config')}>配置</button>
+                </div>
+              </div>
+            </div>
+          )
+        })}
+        {snapshot.providers.length === 0 ? <Empty icon="cpu" title="没有供应商" text="点击上方“添加供应商”开始配置模型。" /> : null}
+      </div>
+
+      {managedProvider ? (
+        <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && closeManager()}>
+          <div className="modal add-modal" role="dialog" aria-label={managedProvider.view === 'models' ? '供应商模型' : '供应商配置'}>
+            <div className="modal-head">
+              <span className="modal-title">{managedProvider.view === 'models' ? '模型管理' : '供应商配置'}</span>
+              <button className="icon-button" type="button" title="关闭" onClick={closeManager}><Icon name="x" size={14} /></button>
+            </div>
+            <div className="add-modal-body">
+        {managedProvider.view === 'models' && providerModelCount(managedProvider.id) > 8 ? (
+          <div className="settings-toolbar">
+            <input className="settings-input is-search" placeholder="按模型名称 / id 过滤" value={query} onChange={(event) => setQuery(event.target.value)} />
+          </div>
+        ) : null}
+        {snapshot.providers.filter((provider) => provider.id === managedProvider.id).map((provider) => {
           const models = providerModels(provider.id)
           const collapsed = expandedProviders[provider.id] !== true
           const providerOn = provider.enabled !== 'off'
           const authProvider = providerAuthById.get(provider.id)
           return (
             <div className="provider-group" key={provider.id}>
-              <div className="provider-group-head">
+              {managedProvider.view === 'models' ? <div className="provider-group-head">
                 <button
                   className="provider-collapse"
                   type="button"
@@ -1435,7 +1626,20 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
                     </>
                   )}
                 </div>
-              </div>
+              </div> : null}
+
+              {managedProvider.view === 'config' ? (
+                <div className="model-config-actions">
+                  <div className="settings-row-title"><ProviderIcon provider={provider.id} size={16} /> {provider.name || provider.id}</div>
+                  <div className="settings-actions">
+                    {provider.api !== 'sdk' && editingProvider !== provider.id ? <button className="settings-ghost" type="button" onClick={() => startEditProvider(provider)}>编辑配置</button> : null}
+                    {authProvider ? <button className="settings-ghost" type="button" disabled={busy} onClick={() => openProviderLogin(provider.id)}>{authProvider.configured ? '更换登录凭据' : '登录'}</button> : null}
+                    {authProvider?.credentialSource === 'auth' ? <button className="settings-ghost" type="button" disabled={busy} onClick={() => logoutProvider(provider.id)}>退出登录</button> : null}
+                    {provider.hasApiKey ? <button className="settings-ghost" type="button" disabled={busy} onClick={() => clearProviderApiKey(provider.id)}>清除 API Key</button> : null}
+                    {provider.api !== 'sdk' ? <button className="settings-ghost is-danger" type="button" disabled={busy || provider.modelCount > 0} title={provider.modelCount > 0 ? '请先删除该供应商下的模型' : undefined} onClick={() => { removeProvider(provider.id); closeManager() }}>删除供应商</button> : null}
+                  </div>
+                </div>
+              ) : null}
 
               {editingProvider === provider.id ? (
                 <form
@@ -1488,7 +1692,10 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
                   <div className="settings-form-footer">
                     <p className="settings-form-hint">保存后写入 models.json，重载会话或新会话生效。</p>
                     <div className="settings-actions">
-                      <button className="settings-ghost" type="button" onClick={() => setEditingProvider(null)}>取消</button>
+                      <button className="settings-ghost" type="button" onClick={() => {
+                        if (managedProvider?.view === 'config') closeManager()
+                        else setEditingProvider(null)
+                      }}>取消</button>
                       <button
                         className="settings-button is-primary"
                         type="submit"
@@ -1516,16 +1723,18 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
                   </div>
                   <div className="settings-actions">
                     <button className="settings-ghost" type="button" onClick={() => setAddingTo(null)}>取消</button>
-                    <button className="settings-button" type="button" disabled={busy || !modelForm.id.trim()} onClick={() => saveModel(provider.id)}>保存模型</button>
+                    <button className="settings-button" type="button" disabled={busy || !modelForm.id.trim() || !!modelLimitsIssue(modelForm.contextWindow, modelForm.maxTokens)} onClick={() => saveModel(provider.id)}>保存模型</button>
                   </div>
+                  {modelLimitsIssue(modelForm.contextWindow, modelForm.maxTokens) ? <p className="workbench-error">{modelLimitsIssue(modelForm.contextWindow, modelForm.maxTokens)}</p> : null}
                 </div>
               ) : null}
 
-              <div className={`settings-list provider-model-list ${collapsed ? 'is-collapsed' : ''}`}>
+              <div className={`settings-list provider-model-list ${collapsed || managedProvider.view === 'config' ? 'is-collapsed' : ''}`}>
                 {models.map((model) => {
                   const isDefault = defaultModel?.provider === model.provider && defaultModel?.modelId === model.id
                   const isCurrent = snapshot.currentModel?.provider === model.provider && snapshot.currentModel?.id === model.id
                   const isEnabled = model.enabled !== false
+                  const test = modelTests[JSON.stringify([model.provider, model.id])]
                   return (
                     <div className={`settings-row ${isEnabled ? '' : 'is-dimmed'}`} key={`${model.provider}/${model.id}`}>
                       <div className="settings-row-main">
@@ -1540,15 +1749,23 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
                         <div className="settings-row-sub mono">
                           {model.id} · {model.contextWindow ? `${Math.round(model.contextWindow / 1000)}k 上下文` : '上下文未知'}
                         </div>
+                        {test ? <div className={test.error ? 'workbench-error' : 'settings-row-sub'}>{test.pending ? '连接测试中…' : test.error ? `测试失败：${test.error}` : '连接成功'}</div> : null}
                       </div>
-                      <button className="settings-ghost" type="button" onClick={() => setEditModel({ provider: model.provider, id: model.id, name: model.name || model.id, contextWindow: String(model.contextWindow || ''), maxTokens: String(model.maxTokens || ''), reasoning: !!model.reasoning })}>编辑</button>
+                      <button className="settings-ghost" type="button" disabled={test?.pending} onClick={() => testModel(model.provider, model.id)}>测试</button>
+                      {model.configured ? <button className="settings-ghost" type="button" onClick={() => setEditModel({ provider: model.provider, id: model.id, name: model.name || model.id, contextWindow: String(model.contextWindow || ''), maxTokens: String(model.maxTokens || ''), reasoning: !!model.reasoning })}>编辑</button> : null}
+                      {model.configured ? (deleteModelKey === `${model.provider}/${model.id}` ? <>
+                        <button className="settings-ghost is-danger" type="button" disabled={busy} onClick={() => {
+                          removeModel(model.provider, model.id); setDeleteModelKey(null)
+                        }}>确认删除</button>
+                        <button className="settings-ghost" type="button" onClick={() => setDeleteModelKey(null)}>取消</button>
+                      </> : <button className="settings-ghost is-danger" type="button" disabled={busy} onClick={() => setDeleteModelKey(`${model.provider}/${model.id}`)}>删除</button>) : null}
                       <button
                         className={`icon-button model-default-button ${isDefault ? 'is-active' : ''}`}
                         type="button"
                         title={isDefault ? '当前默认模型' : '设为默认模型'}
                         aria-pressed={isDefault}
                         disabled={isDefault}
-                        onClick={() => setDefaultModel(model)}
+                        onClick={() => setDefaultModel(model, false)}
                       >
                         <Icon name="star" size={14} />
                       </button>
@@ -1584,10 +1801,10 @@ function ModelsTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
             </div>
           )
         })}
-        {snapshot.providers.length === 0 ? (
-          <Empty icon="cpu" title="没有供应商" text="点击上方“添加供应商”，即可同时创建供应商和首个模型。" />
-        ) : null}
-      </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </>
   )
 }
@@ -3268,8 +3485,9 @@ export function SettingsPanel(): ReactElement | null {
 
           <section className="settings-content">
             <div className="settings-content-inner">
-              {loading && !settings ? <div className="settings-loading">正在读取配置…</div> : null}
-              {!settings && !loading ? <div className="settings-loading">没有可用的配置信息</div> : null}
+              {tab === 'usage' ? <UsagePanel embedded /> : tab === 'memory' ? <MemoryPanel embedded /> : null}
+              {tab !== 'usage' && tab !== 'memory' && loading && !settings ? <div className="settings-loading">正在读取配置…</div> : null}
+              {tab !== 'usage' && tab !== 'memory' && !settings && !loading ? <div className="settings-loading">没有可用的配置信息</div> : null}
               {settings ? (
                 <>
                   {tab === 'general' ? <GeneralTab /> : null}

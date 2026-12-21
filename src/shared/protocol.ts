@@ -360,6 +360,46 @@ export interface UsageInfo {
   cost: number
 }
 
+export type BoardStatus = 'pending' | 'running' | 'review' | 'blocked' | 'done'
+export interface BoardTask {
+  id: string
+  title: string
+  instruction: string
+  workspace: string
+  status: BoardStatus
+  sessionFile?: string
+  error?: string
+  currentStep?: string
+  progress?: { completed: number; total: number }
+  updatedAt: number
+}
+export interface WorkbenchMemory {
+  id: string
+  scope: 'user' | 'workspace'
+  workspace?: string
+  content: string
+  source?: string
+  sourceWorkspace?: string
+  updatedAt: number
+}
+export interface WorkbenchSnapshot {
+  tasks: BoardTask[]
+  memories: WorkbenchMemory[]
+  useMemories: boolean
+}
+export type WorkbenchAction =
+  | { type: 'save-task'; task: Pick<BoardTask, 'title' | 'instruction' | 'workspace' | 'status'> & { id?: string } }
+  | { type: 'delete-task' | 'start-task' | 'stop-task'; id: string }
+  | { type: 'save-memory'; memory: Pick<WorkbenchMemory, 'scope' | 'workspace' | 'content' | 'source' | 'sourceWorkspace'> & { id?: string } }
+  | { type: 'delete-memory'; id: string }
+  | { type: 'use-memories'; enabled: boolean }
+export interface UsageReportRow extends UsageInfo {
+  date: string
+  provider: string
+  model: string
+  requests: number
+}
+
 export interface ContextInfo {
   tokens: number | null
   contextWindow: number | null
@@ -920,7 +960,8 @@ export type HostCommand =
   | { type: 'set-mcp-enabled'; name: string; enabled: boolean; scope: 'global' | 'project' }
   | { type: 'set-model-enabled'; provider: string; modelId: string; enabled: boolean }
   | { type: 'set-provider-enabled'; provider: string; enabled: boolean }
-  | { type: 'set-default-model'; provider: string; modelId: string }
+  | { type: 'set-default-model'; provider: string; modelId: string; applyToCurrent?: boolean }
+  | { type: 'test-model'; provider: string; id: string }
   | {
       type: 'add-model'
       provider: string
@@ -961,6 +1002,7 @@ export type HostCommand =
       patch: { api?: string; baseUrl?: string; apiKey?: string }
     }
   | { type: 'remove-provider'; provider: string }
+  | { type: 'remove-model'; provider: string; id: string }
   | {
       type: 'add-subagent'
       name: string
@@ -1015,6 +1057,7 @@ export type HostCommand =
   | { type: 'shutdown' }
 
 export type HostEvent =
+  | { type: 'model-test-result'; provider: string; id: string; error?: string }
   | { type: 'ready'; node: string; mode: 'pi' | 'mock'; pi?: string; cwd: string }
   | {
       type: 'session'
@@ -1200,6 +1243,9 @@ export interface RunningChannel {
 
 /** preload 暴露给 renderer 的 API */
 export interface PiBridge {
+  workbench(): Promise<WorkbenchSnapshot>
+  updateWorkbench(action: WorkbenchAction): Promise<WorkbenchSnapshot>
+  usageReport(days: number): Promise<UsageReportRow[]>
   /** 当前渲染宿主：Electron 桌面窗口或手机浏览器 */
   runtime: 'desktop' | 'web'
   send(workspace: string, command: HostCommand, channel?: string): void

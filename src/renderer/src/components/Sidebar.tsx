@@ -3,7 +3,6 @@ import { useShallow } from 'zustand/react/shallow'
 import { currentWorkspaceSlice, useAppStore, sessionKey, workspaceName } from '../store/app-store'
 import type { SessionMeta } from '../../../shared/protocol'
 import { Icon } from './Icon'
-import { PiLogo } from './PiLogo'
 
 function sessionTitle(item: SessionMeta): string {
   if (item.draft) return '新会话'
@@ -577,9 +576,7 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
         onDoubleClick={() => setSidebarWidth(280, true)}
       />
       <div className="sidebar-top">
-        <div className="sidebar-brand" title="Pi Desktop">
-          <PiLogo size={30} />
-        </div>
+        <div className="sidebar-brand" aria-hidden="true" style={{ width: 30, height: 30 }} />
         <button
           className="icon-button sidebar-toggle"
           type="button"
@@ -603,6 +600,10 @@ export function Sidebar({ onOpenSearch }: { onOpenSearch: () => void }): ReactEl
           >
             <Icon name="clock" size={15} />
             <span>定时任务</span>
+          </button>
+          <button className="new-chat" type="button" onClick={() => setMainView('board')}>
+            <Icon name="layers" size={15} />
+            <span>任务中心</span>
           </button>
           <button className="new-chat" type="button" onClick={onOpenSearch}>
             <Icon name="search" size={15} />

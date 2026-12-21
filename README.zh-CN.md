@@ -6,9 +6,9 @@
 对话、工具审批、文件 Diff 与会话历史都在同一个窗口里，也可以在手机浏览器继续访问同一批会话。
 如果你在终端里用 pi，又想要桌面端，这就是那个应用。macOS · Electron · React · TypeScript。
 
-最新版本：**[v20261208155106.0.0](https://github.com/yixin2021/pi-harness/releases/tag/v20261208155106.0.0)**（macOS arm64，未签名）。
+最新版本：**[v20261221112953.0.0](https://github.com/xintrace/pi-desktop/releases/tag/v20261221112953.0.0)**（macOS arm64，未签名）。
 
-![Pi Desktop](docs/screenshots/en-home-20261216122142.png)
+![Pi Desktop](docs/screenshots/en-home.png)
 
 ## 这是什么
 
@@ -17,6 +17,13 @@ Pi Desktop 把 pi 的终端体验搬进桌面：每个项目一个独立的 agen
 不需要额外安装 pi CLI；模型、密钥、扩展和历史会话继续复用 `~/.pi/agent`。
 
 界面以浅色/深色双主题、0.5px 细线、紧凑密度为基调，强调色只用于焦点与发送。
+
+## 工作台
+
+**任务中心**跨项目跟踪任务的准备、执行与确认。设置中的**全局用量**按日期和模型汇总 Token 与费用；
+**长期记忆**可管理个人和工作区笔记，供新会话参考。
+
+![按状态分组的任务中心](docs/screenshots/en-task-center.png)
 
 ## 与 pi 对齐的会话能力
 
@@ -178,7 +185,7 @@ Vite 前端默认监听 `30141`，把 `/api` 代理到 `30142` 后端；渲染�
 
 ## 下载安装
 
-从 [最新 Release](https://github.com/yixin2021/pi-harness/releases/tag/v20261208155106.0.0) 下载 `.dmg`，打开后把
+从 [最新 Release](https://github.com/xintrace/pi-desktop/releases/tag/v20261221112953.0.0) 下载 `.dmg`，打开后把
 **Pi Desktop** 拖进「应用程序」即可。
 
 当前构建未签名，首次打开会被系统拦截：右键点应用选「打开」，或在「系统设置 › 隐私与安全性」里放行。
@@ -334,7 +341,7 @@ Vite 前端默认监听 `30141`，把 `/api` 代理到 `30142` 后端；渲染�
 - 一个可用的 pi agent 配置：`~/.pi/agent/models.json` 与对应凭据（应用不自带 API Key）
 
 ```bash
-git clone https://github.com/yixin2021/pi-harness.git pi-desktop
+git clone https://github.com/xintrace/pi-desktop.git pi-desktop
 cd pi-desktop
 npm install
 npm run dev
