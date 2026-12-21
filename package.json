@@ -71,7 +71,9 @@
     "files": [
       "out/**/*",
       "src/agent-host/**/*",
-      "native/computer-use/Pi Desktop Computer Use.app",
+      "native/computer-use/**/*",
+      "!native/computer-use/*.swift",
+      "!native/computer-use/pi-computer-use-helper",
       "package.json"
     ],
     "asarUnpack": [
