@@ -228,6 +228,23 @@ export interface SubagentSettingsInfo {
   profiles: SubagentProfileInfo[]
 }
 
+export interface ComputerUsePermissions {
+  accessibility: boolean
+  screenRecording: boolean
+  supported: boolean
+}
+
+export interface ComputerUseSettingsInfo {
+  /** helper 是否随包提供并在当前平台可用 */
+  enabled: boolean
+  /** helper 未启动或查询失败时为 null */
+  permissions: ComputerUsePermissions | null
+  /** 本进程内已允许观察的应用 bundle ID */
+  allowedApps: string[]
+  /** 系统设置里要授权的 App 名称（helper 是独立 bundle，不是 Pi Desktop 本体） */
+  appName?: string
+}
+
 export interface SettingsSnapshot {
   cwd: string
   agentDir: string
@@ -250,6 +267,7 @@ export interface SettingsSnapshot {
   extensionWarnings: string[]
   subagentTools: Array<{ name: string; description: string }>
   subagents: SubagentSettingsInfo
+  computerUse?: ComputerUseSettingsInfo
   tools: ToolInfo[]
   activeTools: string[]
   mcpServers: McpServerInfo[]
@@ -360,19 +378,6 @@ export interface UsageInfo {
   cost: number
 }
 
-export type BoardStatus = 'pending' | 'running' | 'review' | 'blocked' | 'done'
-export interface BoardTask {
-  id: string
-  title: string
-  instruction: string
-  workspace: string
-  status: BoardStatus
-  sessionFile?: string
-  error?: string
-  currentStep?: string
-  progress?: { completed: number; total: number }
-  updatedAt: number
-}
 export interface WorkbenchMemory {
   id: string
   scope: 'user' | 'workspace'
@@ -383,13 +388,10 @@ export interface WorkbenchMemory {
   updatedAt: number
 }
 export interface WorkbenchSnapshot {
-  tasks: BoardTask[]
   memories: WorkbenchMemory[]
   useMemories: boolean
 }
 export type WorkbenchAction =
-  | { type: 'save-task'; task: Pick<BoardTask, 'title' | 'instruction' | 'workspace' | 'status'> & { id?: string } }
-  | { type: 'delete-task' | 'start-task' | 'stop-task'; id: string }
   | { type: 'save-memory'; memory: Pick<WorkbenchMemory, 'scope' | 'workspace' | 'content' | 'source' | 'sourceWorkspace'> & { id?: string } }
   | { type: 'delete-memory'; id: string }
   | { type: 'use-memories'; enabled: boolean }
@@ -572,6 +574,14 @@ export interface ReviewFile {
   path: string
   /** 相对仓库根目录的路径 */
   relativePath: string
+  /**
+   * 这个文件所在工作树的绝对路径。
+   * 同一仓库的其它工作树（新建 worktree 会话、子代理隔离目录）里的改动
+   * 也要出现在「变更」里，读 diff / 暂存都要落到它自己那个工作树上。
+   */
+  root: string
+  /** 该工作树当前分支；主检出之外的条目用它标注来源 */
+  branch?: string | null
   /** 索引区状态：M/A/D/R/C/U/? */
   indexStatus: string
   /** 工作区状态：M/A/D/R/C/U/? */
@@ -592,6 +602,8 @@ export interface ReviewState {
   files: ReviewFile[]
   /** 只统计未暂存 + 已暂存，不把忽略文件算进来 */
   changedFiles: number
+  /** 参与汇总的工作树数量（含主检出）；大于 1 时界面提示来源 */
+  worktrees?: number
   error?: string
 }
 
@@ -604,6 +616,8 @@ export interface ReviewFileDiff {
   additions: number
   deletions: number
   binary: boolean
+  /** 这份 diff 来自哪个工作树；主检出时不填 */
+  root?: string
   error?: string
 }
 
@@ -908,6 +922,8 @@ export type HostCommand =
   | {
       type: 'prompt'
       text: string
+      /** 每次用户提交递增；用于把异步到达的 user-entry 和 agent_start 配成同一轮 */
+      promptSeq?: number
       /** 运行中立即发送：作为引导插入当前这一轮，而不是等当前轮结束 */
       behavior?: 'steer'
       skill?: string
@@ -957,6 +973,9 @@ export type HostCommand =
   | { type: 'approval'; requestId: string; decision: ApprovalDecision }
   | { type: 'set-session-name'; name: string }
   | { type: 'settings-snapshot' }
+  | { type: 'computer-use-permission'; permission: 'accessibility' | 'screenRecording' }
+  | { type: 'computer-use-refresh' }
+  | { type: 'computer-use-forget-app'; app: string }
   | { type: 'set-mcp-enabled'; name: string; enabled: boolean; scope: 'global' | 'project' }
   | { type: 'set-model-enabled'; provider: string; modelId: string; enabled: boolean }
   | { type: 'set-provider-enabled'; provider: string; enabled: boolean }
@@ -1099,9 +1118,9 @@ export type HostEvent =
       endpoint?: string
       error?: string
     }
-  | { type: 'run-start' }
+  | { type: 'run-start'; startsRun?: boolean; promptSeq?: number; text?: string }
   | { type: 'run-end'; aborted: boolean; entryId?: string; files?: TurnFile[] }
-  | { type: 'user-entry'; entryId: string }
+  | { type: 'user-entry'; entryId: string; promptSeq?: number; startsRun?: boolean; text?: string }
   | { type: 'text-delta'; delta: string }
   | { type: 'thinking-delta'; delta: string }
   | { type: 'assistant-end'; text: string; thinking: string }

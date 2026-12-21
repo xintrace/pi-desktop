@@ -8,6 +8,17 @@ import type {
   ReviewState,
   WorktreeResult
 } from '../shared/protocol'
+import {
+  buildReviewFiles,
+  flattenReviewFiles,
+  mergeCounts,
+  needsUntrackedPatch,
+  parseNumstat,
+  parseStatusEntries,
+  parseWorktreePorcelain,
+  type FileCounts,
+  type ReviewWorktree
+} from './review-scan'
 import { getSettings } from './settings'
 
 /** git 命令超时：仓库很大时 status 也可能慢，给足时间但不无限等待 */
@@ -203,49 +214,6 @@ export async function checkoutBranch(input: {
   return { ok: true }
 }
 
-interface StatusEntry {
-  indexStatus: string
-  worktreeStatus: string
-  path: string
-  previousPath?: string
-}
-
-/** 解析 `git status --porcelain=v1 -z`，重命名记录后面紧跟旧路径 */
-function parseStatus(output: string): StatusEntry[] {
-  const records = output.split('\u0000')
-  const entries: StatusEntry[] = []
-  for (let index = 0; index < records.length; index += 1) {
-    const record = records[index]
-    if (!record) continue
-    const indexStatus = record[0] ?? ' '
-    const worktreeStatus = record[1] ?? ' '
-    const path = record.slice(3)
-    if (!path) continue
-    const renameOrCopy = /[RC]/.test(`${indexStatus}${worktreeStatus}`)
-    const previousPath = renameOrCopy ? records[index + 1] || undefined : undefined
-    if (previousPath) index += 1
-    entries.push({ indexStatus, worktreeStatus, path, ...(previousPath ? { previousPath } : {}) })
-  }
-  return entries
-}
-
-/** numstat 的路径可能与 status 不完全一致，这里只用来补增删行数 */
-function parseNumstat(output: string): Map<string, { additions: number; deletions: number }> {
-  const counts = new Map<string, { additions: number; deletions: number }>()
-  for (const line of output.split('\n')) {
-    const [addText, delText, ...pathParts] = line.split('\t')
-    const path = pathParts.join('\t')
-    if (!path) continue
-    const additions = Number(addText)
-    const deletions = Number(delText)
-    counts.set(path, {
-      additions: Number.isFinite(additions) ? additions : 0,
-      deletions: Number.isFinite(deletions) ? deletions : 0
-    })
-  }
-  return counts
-}
-
 function countPatchLines(patch: string): { additions: number; deletions: number } {
   let additions = 0
   let deletions = 0
@@ -266,19 +234,38 @@ function insideRepo(root: string, path: string): boolean {
   return absolute === root || absolute.startsWith(`${root}${sep}`)
 }
 
-function mergeCounts(
-  target: Map<string, { additions: number; deletions: number }>,
-  source: Map<string, { additions: number; deletions: number }>
-): void {
-  for (const [path, counts] of source) {
-    const current = target.get(path)
-    if (!current) {
-      target.set(path, { ...counts })
-      continue
-    }
-    current.additions += counts.additions
-    current.deletions += counts.deletions
-  }
+/**
+ * 同一仓库的全部工作树（含主检出）。
+ *
+ * 会话切出 worktree 之后，改动落在那个目录里，而会话工作区的 `git status`
+ * 是干净的：只看一个目录，「变更」面板就是空的。这里把同一仓库的每个工作树
+ * 都列出来，由调用方逐个读取。
+ */
+async function readWorktrees(root: string): Promise<ReviewWorktree[]> {
+  const result = await runGit(root, ['worktree', 'list', '--porcelain'])
+  if (!result.ok) return []
+  return parseWorktreePorcelain(result.stdout)
+}
+
+/** 读一个工作树里的变更条目；读不到时返回空数组 */
+async function readWorktreeFiles(worktree: ReviewWorktree): Promise<ReviewFile[]> {
+  const status = await runGit(worktree.root, [
+    'status',
+    '--porcelain=v1',
+    '-z',
+    '--untracked-files=all'
+  ])
+  if (!status.ok) return []
+
+  const [unstagedStats, stagedStats] = await Promise.all([
+    runGit(worktree.root, ['diff', '--numstat', '--no-renames', '--no-color']),
+    runGit(worktree.root, ['diff', '--cached', '--numstat', '--no-renames', '--no-color'])
+  ])
+  const counts = new Map<string, FileCounts>()
+  if (unstagedStats.ok) mergeCounts(counts, parseNumstat(unstagedStats.stdout))
+  if (stagedStats.ok) mergeCounts(counts, parseNumstat(stagedStats.stdout))
+
+  return buildReviewFiles(worktree, parseStatusEntries(status.stdout), counts)
 }
 
 /** 读取工作区的变更文件列表与暂存状态 */
@@ -291,42 +278,35 @@ export async function readReview(path: string): Promise<ReviewState> {
   if (!info.repo) return { ...empty, error: info.error ?? text('不是 git 仓库', 'Not a git repository') }
   const root = info.root ?? path
 
-  const status = await runGit(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
-  if (!status.ok) {
-    return { ...empty, error: errorLine(status.stderr) || text('读取 git 状态失败', 'Failed to read git status') }
-  }
+  // 切出 worktree 之后改动不在会话工作区里：只看当前目录，「变更」会是空的。
+  // 汇总同一仓库的每个工作树，主检出排在前面。
+  const worktrees = await readWorktrees(root)
+  const targets =
+    worktrees.length > 0
+      ? [
+          ...worktrees.filter((item) => item.root === root),
+          ...worktrees.filter((item) => item.root !== root)
+        ]
+      : [{ root, branch: info.branch }]
 
-  const [unstagedStats, stagedStats] = await Promise.all([
-    runGit(root, ['diff', '--numstat', '--no-renames', '--no-color']),
-    runGit(root, ['diff', '--cached', '--numstat', '--no-renames', '--no-color'])
-  ])
-  const counts = new Map<string, { additions: number; deletions: number }>()
-  if (unstagedStats.ok) mergeCounts(counts, parseNumstat(unstagedStats.stdout))
-  if (stagedStats.ok) mergeCounts(counts, parseNumstat(stagedStats.stdout))
-
-  const files: ReviewFile[] = parseStatus(status.stdout).map((entry) => {
-    const staged = entry.indexStatus !== ' ' && entry.indexStatus !== '?'
-    const unstaged = entry.worktreeStatus !== ' ' || entry.indexStatus === '?'
-    const countsForFile = counts.get(entry.path) ?? counts.get(entry.previousPath ?? '')
-    return {
-      path: entry.path,
-      relativePath: entry.previousPath ? `${entry.previousPath} → ${entry.path}` : entry.path,
-      indexStatus: entry.indexStatus,
-      worktreeStatus: entry.worktreeStatus,
-      additions: countsForFile?.additions ?? 0,
-      deletions: countsForFile?.deletions ?? 0,
-      binary: false,
-      staged,
-      unstaged
-    }
-  })
+  const perWorktree = await Promise.all(
+    targets.map(async (target) => ({
+      target,
+      files: await readWorktreeFiles(target)
+    }))
+  )
+  const files = flattenReviewFiles(
+    perWorktree.map((item) => item.files),
+    root
+  )
 
   return {
     repo: true,
     root,
     branch: info.branch,
     files,
-    changedFiles: files.length
+    changedFiles: files.length,
+    worktrees: targets.length
   }
 }
 
@@ -360,8 +340,20 @@ export async function readReviewFile(input: {
     const unstaged = await runGit(root, ['diff', '--no-color', '--', path])
     patch = unstaged.stdout
     if (!patch.trim() && !input.staged) {
-      const untracked = await runGit(root, ['diff', '--no-index', '--no-color', '--', '/dev/null', path])
-      patch = untracked.stdout
+      // 空补丁只有「未跟踪」才需要按新增整份文件生成；
+      // 已跟踪但没有差异的文件不能走这条路，否则会凭空显示成「新增」。
+      const tracked = await runGit(root, ['ls-files', '--error-unmatch', '--', path])
+      if (needsUntrackedPatch({ patch, staged: input.staged, tracked: tracked.ok })) {
+        const untracked = await runGit(root, [
+          'diff',
+          '--no-index',
+          '--no-color',
+          '--',
+          '/dev/null',
+          path
+        ])
+        patch = untracked.stdout
+      }
     }
   }
   if (input.staged) {
