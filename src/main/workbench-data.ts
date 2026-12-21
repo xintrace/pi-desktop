@@ -1,12 +1,10 @@
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
-import type { BoardTask, UsageReportRow, WorkbenchAction, WorkbenchMemory, WorkbenchSnapshot } from '../shared/protocol'
-import { runWorkspaceTask } from './scheduled-tasks'
+import type { UsageReportRow, WorkbenchAction, WorkbenchMemory, WorkbenchSnapshot } from '../shared/protocol'
 
-const running = new Map<string, AbortController>()
 export function agentDataDir(): string {
   return process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent')
 }
@@ -20,64 +18,19 @@ function write(file: string, data: unknown): void {
   writeFileSync(temp, JSON.stringify(data, null, 2), { mode: 0o600 })
   renameSync(temp, file)
 }
-function paths(dataDir: string) {
-  return { tasks: join(dataDir, 'workbench-tasks.json'), memories: join(agentDataDir(), 'desktop-memories.json') }
+function paths() {
+  return { memories: join(agentDataDir(), 'desktop-memories.json') }
 }
-export function workbenchSnapshot(dataDir: string): WorkbenchSnapshot {
-  const p = paths(dataDir)
-  const tasks = read<BoardTask[]>(p.tasks, [])
+export function workbenchSnapshot(_dataDir: string): WorkbenchSnapshot {
+  const p = paths()
   const memory = read<{ memories: WorkbenchMemory[]; useMemories: boolean }>(p.memories, { memories: [], useMemories: true })
-  return { tasks: tasks.map(t => t.status === 'running' && !running.has(`${dataDir}:${t.id}`)
-    ? { ...t, status: 'blocked', error: '上次运行已中断' } : t), ...memory }
+  return { memories: memory.memories, useMemories: memory.useMemories }
 }
 export function updateWorkbench(dataDir: string, action: WorkbenchAction): WorkbenchSnapshot {
-  const p = paths(dataDir)
+  const p = paths()
   const state = workbenchSnapshot(dataDir)
   const now = Date.now()
-  if (action.type === 'save-task') {
-    const input = action.task
-    const title = String(input.title || '').trim()
-    const instruction = String(input.instruction || '').trim()
-    const workspace = String(input.workspace || '').trim()
-    if (!title || !instruction || !workspace) throw new Error('请填写标题、任务内容和工作区')
-    if (!isAbsolute(workspace) || !existsSync(workspace) || !statSync(workspace).isDirectory()) throw new Error('工作区必须是存在的绝对目录路径')
-    if (!['pending', 'review', 'blocked', 'done'].includes(input.status)) throw new Error('任务状态无效')
-    const old = state.tasks.find(t => t.id === input.id)
-    if (input.id && !old) throw new Error('任务不存在')
-    if (old?.status === 'running') throw new Error('运行中的任务不能编辑')
-    const task: BoardTask = { ...old, id: old?.id ?? randomUUID(), title, instruction, workspace: resolve(workspace), status: input.status, updatedAt: now }
-    if (old && old.workspace !== task.workspace) {
-      delete task.sessionFile; delete task.progress; delete task.currentStep; delete task.error
-    }
-    state.tasks = [...state.tasks.filter(t => t.id !== task.id), task]
-    write(p.tasks, state.tasks)
-  } else if (action.type === 'delete-task') {
-    if (state.tasks.some(t => t.id === action.id && t.status === 'running')) throw new Error('运行中的任务不能删除')
-    state.tasks = state.tasks.filter(t => t.id !== action.id)
-    write(p.tasks, state.tasks)
-  } else if (action.type === 'start-task') {
-    const task = state.tasks.find(t => t.id === action.id)
-    if (!task || task.status === 'running') throw new Error('任务不存在或正在运行')
-    const key = `${dataDir}:${task.id}`
-    const controller = new AbortController()
-    running.set(key, controller)
-    task.status = 'running'; task.updatedAt = now; delete task.error; delete task.progress; delete task.currentStep; delete task.sessionFile
-    write(p.tasks, state.tasks)
-    const patch = (values: Partial<BoardTask>): void => {
-      const current = read<BoardTask[]>(p.tasks, [])
-      const item = current.find(t => t.id === task.id)
-      if (item) { Object.assign(item, values, { updatedAt: Date.now() }); write(p.tasks, current) }
-    }
-    void Promise.resolve().then(() => runWorkspaceTask(task.workspace, task.instruction,
-      file => patch({ sessionFile: file }), (progress, currentStep) => patch({ progress, currentStep }), controller.signal))
-      .then(result => patch({ status: 'review', sessionFile: result.sessionFile ?? task.sessionFile }))
-      .catch(error => patch({ status: 'blocked', error: String(error instanceof Error ? error.message : error) }))
-      .finally(() => running.delete(key))
-  } else if (action.type === 'stop-task') {
-    const controller = running.get(`${dataDir}:${action.id}`)
-    if (!controller) throw new Error('任务未在运行')
-    controller.abort()
-  } else if (action.type === 'save-memory') {
+  if (action.type === 'save-memory') {
     const input = action.memory
     const content = String(input.content || '').trim()
     if (!content || content.length > 2000) throw new Error('记忆内容须为 1 至 2000 字')

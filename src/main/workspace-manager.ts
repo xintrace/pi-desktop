@@ -36,9 +36,13 @@ export class WorkspaceManager {
     const supervisor = new AgentSupervisor({
       hostPath: this.options.hostPath,
       settingsPath: this.options.settingsPath,
-      onEvent: (event) => this.options.onEvent(workspace, event, key),
+      onEvent: (event) => {
+        this.options.onEvent(workspace, event, key)
+      },
       onLog: this.options.onLog,
-      onExit: (info) => this.options.onExit(workspace, info, key)
+      onExit: (info) => {
+        this.options.onExit(workspace, info, key)
+      }
     })
     this.supervisors.set(key, supervisor)
     this.owners.set(key, workspace)

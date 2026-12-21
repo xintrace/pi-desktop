@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react'
-import type { BoardStatus, BoardTask, UsageReportRow, WorkbenchAction, WorkbenchMemory, WorkbenchSnapshot } from '../../../shared/protocol'
+import type { UsageReportRow, WorkbenchAction, WorkbenchMemory, WorkbenchSnapshot } from '../../../shared/protocol'
 import { useAppStore, useWorkspace, workspaceName } from '../store/app-store'
 import { formatTokens } from '../lib/format'
 import { Icon } from './Icon'
 
-const columns: Array<{ id: BoardStatus; label: string }> = [
-  { id: 'pending', label: '待开始' }, { id: 'running', label: '执行中' },
-  { id: 'blocked', label: '需处理' }, { id: 'review', label: '待确认' }, { id: 'done', label: '已完成' }
-]
 function useWorkbench() {
   const [data, setData] = useState<WorkbenchSnapshot | null>(null)
   const [error, setError] = useState('')
@@ -40,73 +36,33 @@ function Choices<T extends string>({ label, value, options, onChange }: {
 function ErrorLine({ error }: { error: string }): ReactElement | null {
   return error ? <p className="workbench-error" role="alert">{error}</p> : null
 }
-export function BoardPanel(): ReactElement {
-  const { data, error, refresh, update } = useWorkbench()
-  const active = useAppStore(s => s.active)
-  const recent = useAppStore(s => s.recentWorkspaces)
-  const switchWorkspace = useAppStore(s => s.switchWorkspace)
-  const openSession = useAppStore(s => s.openSession)
-  const [editor, setEditor] = useState<{ id?: string; title: string; instruction: string; workspace: string; status: BoardStatus } | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
-  const running = data?.tasks.some(t => t.status === 'running')
-  useEffect(() => {
-    if (!running) return
-    const timer = window.setInterval(() => void refresh(), 2000)
-    return () => window.clearInterval(timer)
-  }, [running, refresh])
-  const save = async (): Promise<void> => {
-    if (!editor) return
-    setBusy(true)
-    if (await update({ type: 'save-task', task: editor })) setEditor(null)
-    setBusy(false)
-  }
-  const open = async (task: BoardTask): Promise<void> => {
-    if (!task.sessionFile) return
-    if (active !== task.workspace) await switchWorkspace(task.workspace)
-    if (useAppStore.getState().active === task.workspace) openSession(task.sessionFile)
-  }
-  return <div className="scheduled-panel"><PanelHead title="任务中心" detail={`${data?.tasks.length ?? 0} 个任务`}>
-    <button className="settings-button" type="button" onClick={() => setEditor({ title: '', instruction: '', workspace: active ?? '', status: 'pending' })}><Icon name="plus" size={14} /> 新建任务</button>
-  </PanelHead><div className="workbench-body"><ErrorLine error={error} />
-    <div className="workbench-board">{columns.map(column => {
-      const tasks = data?.tasks.filter(t => t.status === column.id) ?? []
-      return <section className="workbench-column" key={column.id}><h3>{column.label} <span>{tasks.length}</span></h3>
-        {tasks.map(task => <article className="workbench-card" key={task.id}><strong>{task.title}</strong>
-          <small>{workspaceName(task.workspace)}</small><p>{task.instruction}</p>
-          {task.currentStep ? <small>{task.currentStep}</small> : null}
-          {task.progress ? <div className="workbench-progress"><small>进度 {task.progress.completed}/{task.progress.total}</small>
-            <div className="task-progress"><span style={{ width: `${100 * task.progress.completed / Math.max(1, task.progress.total)}%` }} /></div></div> : null}
-          {task.error ? <p className="workbench-error">{task.error}</p> : null}
-          <div className="workbench-actions">
-            {task.status === 'running' ? <button className="settings-ghost" onClick={() => void update({ type: 'stop-task', id: task.id })}>停止</button> : null}
-            {task.status !== 'running' ? <><button className="settings-ghost" onClick={() => setEditor({ ...task })}>编辑</button>
-              {(task.status === 'pending' || task.status === 'blocked') ? <button className="settings-ghost" onClick={() => void update({ type: 'start-task', id: task.id })}>运行</button> : null}
-              {task.status === 'review' ? <button className="settings-ghost" onClick={() => void update({ type: 'save-task', task: { ...task, status: 'done' } })}>确认完成</button> : null}
-              {confirmDelete === task.id ? <><button className="settings-ghost is-danger" onClick={() => { void update({ type: 'delete-task', id: task.id }); setConfirmDelete(null) }}>确认删除</button>
-                <button className="settings-ghost" onClick={() => setConfirmDelete(null)}>取消</button></> :
-                <button className="settings-ghost is-danger" onClick={() => setConfirmDelete(task.id)}>删除</button>}</> : null}
-            {task.sessionFile && task.status !== 'running' ? <button className="settings-ghost" onClick={() => void open(task)}>打开会话</button> : null}
-          </div>
-        </article>)}{tasks.length === 0 ? <small className="workbench-muted">暂无任务</small> : null}
-      </section>
-    })}</div>
-  </div>{editor ? <div className="modal-overlay"><form className="modal add-modal" onSubmit={e => { e.preventDefault(); void save() }}>
-    <div className="modal-head"><span className="modal-title">{editor.id ? '编辑任务' : '新建任务'}</span><button type="button" className="icon-button" onClick={() => setEditor(null)}><Icon name="x" size={14} /></button></div>
-    <div className="add-modal-body workbench-form"><label>标题<input required className="settings-input" value={editor.title} onChange={e => setEditor({ ...editor, title: e.target.value })} /></label>
-      <label>工作区<input required className="settings-input" value={editor.workspace} onChange={e => setEditor({ ...editor, workspace: e.target.value })} /></label>
-      <div className="workbench-workspaces">{[...new Set([active, ...recent].filter((v): v is string => !!v))].map(v => <button key={v} type="button" className={`settings-ghost ${editor.workspace === v ? 'is-active' : ''}`} title={v} onClick={() => setEditor({ ...editor, workspace: v })}>{workspaceName(v)}</button>)}</div>
-      <label>任务内容<textarea required className="settings-input" rows={5} value={editor.instruction} onChange={e => setEditor({ ...editor, instruction: e.target.value })} /></label>
-      <div className="workbench-field"><span>状态</span><Choices label="任务状态" value={editor.status} options={columns.filter(c => c.id !== 'running').map(c => ({ value: c.id, label: c.label }))} onChange={status => setEditor({ ...editor, status })} /></div><ErrorLine error={error} /></div>
-    <div className="modal-foot"><button type="button" className="settings-ghost" onClick={() => setEditor(null)}>取消</button><button className="settings-button" disabled={busy}>保存</button></div>
-  </form></div> : null}</div>
+/** 本地日期键，和用量记录里的 date 字段保持一致 */
+function dayKey(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${String(date.getDate()).padStart(2, '0')}`
 }
-
+/** 纵轴上限取整到 1/2/5×10^n，避免出现 172M 这类刻度 */
+function niceCeil(value: number): number {
+  if (value <= 0) return 1
+  const magnitude = 10 ** Math.floor(Math.log10(value))
+  const normalized = value / magnitude
+  const step = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10
+  return step * magnitude
+}
+/** 纵轴刻度专用：十亿级用 B，避免出现 1000M */
+function formatAxisTokens(value: number): string {
+  if (value >= 1_000_000_000) {
+    const b = value / 1_000_000_000
+    return `${b >= 9.95 ? Math.round(b) : b.toFixed(1)}B`
+  }
+  return formatTokens(value)
+}
 export function UsagePanel({ embedded = false }: { embedded?: boolean }): ReactElement {
   const [days, setDays] = useState(30)
   const [rows, setRows] = useState<UsageReportRow[]>([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [hoverDay, setHoverDay] = useState<string | null>(null)
   useEffect(() => {
     let live = true; setLoading(true)
     window.pi.usageReport(days).then(r => { if (live) { setRows(r); setError('') } })
@@ -125,15 +81,67 @@ export function UsagePanel({ embedded = false }: { embedded?: boolean }): ReactE
     }
     return { totals, days: [...byDay].sort(([a], [b]) => a.localeCompare(b)), models: [...byModel.values()].sort((a, b) => b.tokens - a.tokens) }
   }, [rows])
-  const max = Math.max(1, ...summary.days.map(([, n]) => n))
+  /*
+   * 没有记录的日期补 0，保证横轴是连续时间轴而不是「有数据的那几天」。
+   * 区间变长后逐日柱子会挤成一片，因此按跨度切换聚合粒度。
+   */
+  const chart = useMemo(() => {
+    const recorded = new Map(summary.days)
+    const end = new Date()
+    const daily = Array.from({ length: days }, (_, index): [string, number] => {
+      const date = new Date(end.getFullYear(), end.getMonth(), end.getDate() - (days - 1 - index))
+      const day = dayKey(date)
+      return [day, recorded.get(day) ?? 0]
+    })
+    if (days <= 31) {
+      return { title: '每日 Token', buckets: daily.map(([day, tokens]) => ({ key: day, label: day, tokens })) }
+    }
+    if (days <= 120) {
+      const buckets = []
+      for (let start = 0; start < daily.length; start += 7) {
+        const week = daily.slice(start, start + 7)
+        buckets.push({ key: week[0][0], label: week[0][0], tokens: week.reduce((sum, [, n]) => sum + n, 0) })
+      }
+      return { title: '每周 Token', buckets }
+    }
+    const monthly = new Map<string, number>()
+    for (const [day, tokens] of daily) {
+      const month = day.slice(0, 7)
+      monthly.set(month, (monthly.get(month) ?? 0) + tokens)
+    }
+    return { title: '每月 Token', buckets: [...monthly].map(([month, tokens]) => ({ key: month, label: month, tokens })) }
+  }, [summary.days, days])
+  const buckets = chart.buckets
+  const peak = Math.max(0, ...buckets.map(bucket => bucket.tokens))
+  const max = niceCeil(peak)
+  // 整段区间没有记录时，纵轴保持 0，不要出现 1/0.5/0 这种假刻度
+  const ticks = peak === 0 ? [0, 0, 0] : [max, max / 2, 0]
+  const readout = buckets.find(bucket => bucket.key === hoverDay) ?? buckets.at(-1)
   return <div className={embedded ? 'workbench-settings-panel' : 'scheduled-panel'}><PanelHead embedded={embedded} title="全局用量" detail="已保存会话">
     <Choices label="统计时间范围" value={String(days)} options={[7, 30, 90, 365].map(n => ({ value: String(n), label: `${n} 天` }))} onChange={value => setDays(Number(value))} />
   </PanelHead><div className="workbench-body"><ErrorLine error={error} />
     {loading ? <p>正在统计用量…</p> : <><div className="workbench-stats">
       {[['请求次数', String(summary.totals.requests)], ['Token', formatTokens(summary.totals.totalTokens)], ['输入', formatTokens(summary.totals.input)], ['输出', formatTokens(summary.totals.output)], ['缓存读取', formatTokens(summary.totals.cacheRead)], ['缓存写入', formatTokens(summary.totals.cacheWrite)], ['记录费用', `$${summary.totals.cost.toFixed(4)}`]].map(([label, value]) => <div className="workbench-card" key={label}><small>{label}</small><strong>{value}</strong></div>)}
-    </div><section className="workbench-card"><h3>每日 Token</h3><div className="workbench-chart">
-      {summary.days.map(([day, n]) => <div key={day} className="workbench-bar" style={{ height: `${Math.max(2, n / max * 100)}%` }} title={`${day} · ${formatTokens(n)} Token`} />)}
-    </div><div className="workbench-table-row workbench-muted"><span>{summary.days[0]?.[0] ?? '暂无记录'}</span><span>{summary.days.at(-1)?.[0] ?? ''}</span></div></section><section className="workbench-card"><h3>按模型统计</h3>
+    </div><section className="workbench-card"><div className="workbench-chart-head"><h3>{chart.title}</h3>
+      {readout ? <span className="workbench-chart-readout">{readout.label} · {formatTokens(readout.tokens)} Token</span> : null}</div>
+      {buckets.length ? <><div className="workbench-chart-frame">
+        <div className="workbench-chart-y" aria-hidden="true">{ticks.map((tick, index) => <span key={index}>{formatAxisTokens(tick)}</span>)}</div>
+        <div className="workbench-chart-main">
+          <div className="workbench-chart" style={{ gap: buckets.length > 120 ? 1 : buckets.length > 45 ? 2 : 4 }}>
+            <div className="workbench-chart-grid" aria-hidden="true"><i /><i /><i /></div>
+            {buckets.map(bucket => <div key={bucket.key} className={`workbench-bar-slot${hoverDay === bucket.key ? ' is-active' : ''}${bucket.tokens === 0 ? ' is-empty' : ''}`}
+              title={`${bucket.label} · ${formatTokens(bucket.tokens)} Token`} aria-label={`${bucket.label} · ${formatTokens(bucket.tokens)} Token`}
+              onMouseEnter={() => setHoverDay(bucket.key)} onMouseLeave={() => setHoverDay(null)}>
+              <div className="workbench-bar" style={{ height: `${Math.max(1.5, bucket.tokens / max * 100)}%` }} />
+            </div>)}
+          </div>
+          <div className="workbench-chart-x" aria-hidden="true">
+            <span>{buckets[0]?.label}</span>
+            {buckets.length > 2 ? <span>{buckets[Math.floor((buckets.length - 1) / 2)]?.label}</span> : null}
+            <span>{buckets.at(-1)?.label}</span>
+          </div>
+        </div>
+      </div></> : <p className="workbench-muted">暂无记录</p>}</section><section className="workbench-card"><h3>按模型统计</h3>
       {summary.models.length ? summary.models.map(m => <div className="workbench-table-row" key={`${m.provider}/${m.model}`}><span>{m.model}<small>{m.provider}</small></span><span>{m.requests} 次 · {formatTokens(m.tokens)} tok · ${m.cost.toFixed(4)}</span></div>) : <p className="workbench-muted">暂无用量记录</p>}
     </section><p className="workbench-muted">统计本机会话文件中已记录的用量，费用以模型返回的记录为准。</p></>}
   </div></div>
