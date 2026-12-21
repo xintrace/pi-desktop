@@ -1,6 +1,6 @@
 {
   "name": "pi-desktop",
-  "version": "20261221112953.0.0",
+  "version": "20261221194438.0.0",
   "private": true,
   "description": "A macOS desktop client for the pi coding agent",
   "main": "out/main/index.js",

@@ -7,7 +7,7 @@ tool approvals, file diffs and session history in one window, plus a browser cli
 sessions on your phone. If you use the `pi` coding agent from a terminal and want a desktop GUI, this is
 it. macOS · Electron · React · TypeScript.
 
-Latest release: **[v20261221112953.0.0](https://github.com/xintrace/pi-desktop/releases/tag/v20261221112953.0.0)** (macOS arm64, unsigned).
+Latest release: **[v20261221194438.0.0](https://github.com/xintrace/pi-desktop/releases/tag/v20261221194438.0.0)** (macOS arm64, unsigned).
 
 ![Pi Desktop](docs/screenshots/en-home.png)
 
@@ -21,13 +21,26 @@ extensions and session history keep using `~/.pi/agent`.
 The UI is built around light/dark themes, 0.5px hairlines, compact density, and a single accent color
 used only for focus and send.
 
-## Workbench
+## Usage and memory
 
-The **Task center** tracks work across projects from planning through execution and review. Open
-**Global usage** in Settings to see token and cost totals by date and model. **Long-term memory**
-lets you manage personal and workspace notes for new sessions.
+Open **Global usage** in Settings to see token and cost totals by date and model, charted by day, week or month.
+**Long-term memory** lets you manage personal and workspace notes for new sessions.
 
-![Task center showing tasks grouped by status](docs/screenshots/en-task-center.png)
+## Computer control
+
+On macOS the app ships a small native helper so the model can work with local apps: listing running
+apps, observing a window with its Accessibility Tree and screenshot, then pressing elements, setting
+values, typing, scrolling or clicking by coordinate.
+
+- Turn it on from **Settings › Computer control**. Grants belong to the helper app, **Pi Desktop Computer
+  Use**, not to Pi Desktop itself — the tab shows the current Accessibility and Screen Recording state,
+  opens the matching system prompt, and refreshes a stale result after you grant access in System Settings.
+  Building the helper needs the Xcode Command Line Tools; other hosts skip it.
+- Observation is granted per app and remembered in the tab, where it can be revoked. Actions are approved
+  one by one and never receive a reusable “same arguments, this chat” grant, because two identical clicks
+  can mean very different things.
+- Terminals and Pi Desktop itself sit on a native protected list and cannot be driven at all. Neither auto
+  mode nor full access removes that guard.
 
 ## pi session capabilities
 
@@ -46,6 +59,8 @@ lets you manage personal and workspace notes for new sessions.
   models (hold Option to cycle backward).
 - **Settings › MCP** supports OAuth sign-in, sign-out and reconnect for HTTP servers; reconnect reloads
   the current chat, and credentials are stored in pi's `mcp-auth.json`.
+- Sessions resume where they were: after a refresh, or after switching projects and back, the app rejoins
+  the agent channel that is still running the chat instead of opening a stopped copy of it.
 
 ## Subagents and execution trace
 
@@ -201,7 +216,7 @@ the service to pick up server changes. `npm run web` performs the rebuild and re
 
 ## Download
 
-Grab the `.dmg` from the [latest release](https://github.com/xintrace/pi-desktop/releases/tag/v20261221112953.0.0),
+Grab the `.dmg` from the [latest release](https://github.com/xintrace/pi-desktop/releases/tag/v20261221194438.0.0),
 open it and drag **Pi Desktop** into `Applications`.
 
 The build is unsigned, so macOS will refuse the first launch. Either right-click the app and choose
@@ -277,6 +292,9 @@ Limits: images up to 8 MB, inlined text up to 256 KB per file (larger files shou
 ### Files
 
 - **Right-side file panel** toggled from the header; the “File” tab is the project directory tree.
+- **Session card** at the right edge of the chat (the “⋯” button in the header) shows the project, the
+  current branch and the uncommitted changes of the working tree, and links straight to the diff list.
+  Its **output files** row lists what this session produced that git does not track.
 - Click a file to open it in a **tab**; multiple files can stay open, switch and close independently.
   Switching projects reloads the tree and clears open files.
 - Files are **syntax highlighted** by type (TS / JS / Python / Go / Rust / Java / Swift / SQL / YAML …)
@@ -287,6 +305,9 @@ Limits: images up to 8 MB, inlined text up to 256 KB per file (larger files shou
 - Select text inside a file preview to quote it into the composer, or use the quote button in the panel header.
 - Binary and oversized files (>256 KB) are flagged; open them in the default app if needed.
 - Right-click a changed file to reference it, open it in the panel, reveal it in Finder, or toggle its diff.
+- **Changes follow every worktree**: a chat started in a git worktree, a subagent in its own worktree, or
+  the agent running `git worktree add` all keep their files in the change list, and opening one reads and
+  diffs it from the worktree it belongs to.
 - Type `@` to browse project files (directories and paths, with search); type `/` for built-in commands
   (`/new`, `/compact`, `/tools`, `/settings`) or skills.
 
@@ -340,6 +361,7 @@ Limits: images up to 8 MB, inlined text up to 256 KB per file (larger files shou
 - **Subagents**: `pi-subagents` ships with the app, no extension install and no dedicated settings page needed; its
   built-in profiles come with the package and the model decides on its own when to delegate. Run status stays in the
   session's Subagents view.
+- **Computer control**: helper app permissions, per-app observation grants and how they can be revoked.
 - **Plugins**: install/uninstall `npm:` / `git:` packages; a curated marketplace that also syncs the pi.dev catalog; per-plugin enable/disable switch;
   automatic update checks in Plugin manager with a manual recheck and per-plugin update button;
   install/uninstall/update never writes into the conversation; npm is discovered automatically when launched from Finder.
@@ -412,6 +434,9 @@ npm run dist       # unsigned macOS arm64 .app and .dmg in release/
   blocking; turning it on requires an explicit risk confirmation). The picker marks the setting as chat-scoped and
   tags Full access as risky.
 - Destructive commands are hard-blocked; writes must stay inside the workspace.
+- Computer control adds a second guard rail: observation grants and action approvals are separate, actions
+  never become reusable identical-argument grants, and a native list refuses terminals and Pi Desktop itself
+  even in Full access.
 - Blocks and approvals are returned to the model and shown in the conversation.
 - Referenced local files are read by the main process only when you attach them; nothing outside the
   paths you pick is read.
@@ -424,7 +449,10 @@ npm run dist       # unsigned macOS arm64 .app and .dmg in release/
 ```text
 src/agent-host/index.mjs       standalone Node process: pi SDK, event normalization, approvals, sessions
 src/agent-host/auto-tools.mjs  find_tools / use_tools meta tools for auto mode
+src/agent-host/computer-use/   computer_list_apps / observe / act, native helper client and protocol checks
+native/computer-use/           Swift helper compiled into its own app bundle for TCC grants
 src/main/                      window, IPC, one host per workspace, persisted settings, updater
+src/main/review-scan.ts        pure parsers that merge the status of every worktree
 src/web/                       standalone web server: HTTP API, WebSocket events, auth
 src/preload/index.ts           contextBridge allowlist
 src/renderer/                  React + zustand, custom UI
@@ -439,6 +467,8 @@ and restores its session. The UI depends only on the app's own `HostEvent` proto
 ## Known limitations
 
 - macOS arm64 packaging only; builds are unsigned, so installation and updates need a manual confirmation.
+- Computer control needs macOS 14 or newer and the bundled helper. System permission prompts are yours to
+  answer: the app can open the matching pane but never approves them for you.
 - Plugin update checks use the pi SDK and depend on npm/git network availability.
 - The embedded terminal uses a login shell in the current workspace. macOS builds depend on the `node-pty`
   native module and must be repackaged and verified after architecture or OS upgrades.
