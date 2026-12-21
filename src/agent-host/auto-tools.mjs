@@ -48,6 +48,7 @@ const BUILTIN_NAMES = new Set(['read', 'bash', 'edit', 'write', 'grep', 'find', 
 const SOURCE_LABELS = {
   builtin: ['内置', 'builtin'],
   subagent: ['子代理', 'subagent'],
+  computer: ['电脑操控', 'computer'],
   mcp: ['MCP', 'MCP'],
   extension: ['扩展', 'extension']
 }
@@ -56,6 +57,7 @@ const sourceLabel = (source) => SOURCE_LABELS[source]?.[isEnglish() ? 1 : 0] ?? 
 
 function classify(name) {
   if (String(name).startsWith('mcp__')) return 'mcp'
+  if (String(name).startsWith('computer_')) return 'computer'
   if (/subagent|agent|delegate|crew|team|task/i.test(name)) return 'subagent'
   if (BUILTIN_NAMES.has(name)) return 'builtin'
   return 'extension'

@@ -25,8 +25,9 @@
     "smoke": "ELECTRON_RUN_AS_NODE=1 electron scripts/pi-smoke.mjs",
     "icon": "electron scripts/make-icon.cjs build/icon.png && bash scripts/build-icns.sh",
     "prepare:cloudflared": "node scripts/prepare-cloudflared.mjs",
-    "dist": "node scripts/prepare-cloudflared.mjs && electron-vite build && electron-builder --mac",
-    "dist:dir": "node scripts/prepare-cloudflared.mjs && electron-vite build && electron-builder --mac --dir",
+    "build:computer-use": "node scripts/build-computer-use.mjs",
+    "dist": "node scripts/build-computer-use.mjs && node scripts/prepare-cloudflared.mjs && electron-vite build && electron-builder --mac",
+    "dist:dir": "node scripts/build-computer-use.mjs && node scripts/prepare-cloudflared.mjs && electron-vite build && electron-builder --mac --dir",
     "postinstall": "node scripts/postinstall.cjs"
   },
   "dependencies": {
@@ -70,10 +71,12 @@
     "files": [
       "out/**/*",
       "src/agent-host/**/*",
+      "native/computer-use/Pi Desktop Computer Use.app",
       "package.json"
     ],
     "asarUnpack": [
       "src/agent-host/**/*",
+      "native/computer-use/**/*",
       "node_modules/**/*"
     ],
     "extraResources": [
@@ -108,7 +111,7 @@
       "identity": null,
       "icon": "build/icon.icns",
       "darkModeSupport": true,
-      "minimumSystemVersion": "12.0"
+      "minimumSystemVersion": "14.0"
     },
     "dmg": {
       "title": "Pi Desktop ${version}"

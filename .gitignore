@@ -9,6 +9,9 @@ release/
 .env.*
 docs/技术方案.md
 resources/cloudflared/
+# 构建产物：helper 打包成独立 .app（TCC 需要 bundle 身份）
+native/computer-use/pi-computer-use-helper
+native/computer-use/Pi Desktop Computer Use.app
 
 # JetBrains 本地配置
 .idea/

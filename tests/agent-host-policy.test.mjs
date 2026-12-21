@@ -282,3 +282,16 @@ test('private config writes use owner-only permissions and replace atomically', 
   assert.equal(readFileSync(file, 'utf8'), '{"ok":true}\n')
   assert.equal(statSync(file).mode & 0o777, 0o600)
 })
+
+test('computer control actions never receive reusable identical-argument grants', async () => {
+  for (const toolName of ['computer_list_apps', 'computer_observe', 'computer_act']) {
+    assert.equal(
+      await buildAlwaysGrant({
+        toolName,
+        args: { app: 'com.apple.finder', observationId: 'obs-1', action: { kind: 'press', elementId: 0 } },
+        cwd: process.cwd()
+      }),
+      null
+    )
+  }
+})

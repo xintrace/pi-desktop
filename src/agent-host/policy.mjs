@@ -35,6 +35,12 @@ export const AUTO_ALLOW = new Set([
 /** 会改文件的工具，写入路径仍需校验受保护目录 */
 export const MUTATING_TOOLS = new Set(['write', 'edit', 'ast_grep_replace'])
 
+/** 电脑控制工具：读取窗口与注入输入，必须逐次人工确认，不能标记为只读 */
+export const COMPUTER_USE_TOOLS = new Set(['computer_list_apps', 'computer_observe', 'computer_act'])
+
+/** 只有「列出应用」是纯查询；观察会读取窗口内容，动作会改变应用状态 */
+export const COMPUTER_USE_READ_ONLY = new Set(['computer_list_apps'])
+
 /**
  * 这些文件工具可以由一条「本会话允许写入工作区」授权整体放行。
  *
@@ -338,6 +344,9 @@ export async function buildAlwaysGrant({
 }) {
   const name = String(toolName ?? '')
   if (!name || NEVER_ALWAYS_ALLOW.has(name)) return null
+  // 电脑控制的动作参数相同也不代表业务操作相同（例如重复点击同一个“发送”），
+  // 不允许生成“相同参数本会话允许”的授权；观察授权在 requestApproval 里单独处理。
+  if (COMPUTER_USE_TOOLS.has(name)) return null
 
   if (name === 'bash' || name === 'powershell') {
     const command = typeof args?.command === 'string' ? args.command : ''
