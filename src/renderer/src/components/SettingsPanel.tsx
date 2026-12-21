@@ -4,6 +4,7 @@ import type {
   ArchivedSession,
   CompactStrategy,
   DiscoveredModelInfo,
+  HostCommand,
   McpServerInfo,
   ModelInfo,
   ProviderInfo,
@@ -32,6 +33,7 @@ type Tab =
   | 'memory'
   | 'skills'
   | 'subagents'
+  | 'computer-use'
   | 'plugin-manage'
   | 'plugin-market'
   | 'mcp'
@@ -49,6 +51,7 @@ const TABS: Array<{ id: Tab; label: string; icon: string }> = [
   { id: 'memory', label: '长期记忆', icon: 'sparkle' },
   { id: 'skills', label: '技能', icon: 'book' },
   { id: 'subagents', label: '子代理', icon: 'users' },
+  { id: 'computer-use', label: '电脑操控', icon: 'monitor' },
   { id: 'mcp', label: 'MCP', icon: 'plug' },
   { id: 'context', label: '上下文', icon: 'database' },
   { id: 'archive', label: '归档', icon: 'archive' },
@@ -2846,6 +2849,125 @@ const MCP_FORMATS: Array<{ label: string; value: string }> = [
   }
 ]
 
+function ComputerUseTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
+  const workspace = useAppStore((state) => state.active)
+  const [refreshing, setRefreshing] = useState(false)
+  const send = (command: HostCommand): void => {
+    if (workspace) window.pi.send(workspace, command)
+  }
+  const info = snapshot.computerUse
+  // 宿主读完权限会回一版新快照，这时才算刷新结束
+  useEffect(() => {
+    setRefreshing(false)
+  }, [snapshot])
+  // 宿主报错时不会回快照，用超时兜底，避免按钮一直停在禁用状态
+  useEffect(() => {
+    if (!refreshing) return
+    const timer = setTimeout(() => setRefreshing(false), 20_000)
+    return () => clearTimeout(timer)
+  }, [refreshing])
+  if (!info) {
+    return (
+      <SectionHead
+        title="电脑操控"
+        hint="通过辅助功能与屏幕录制控制本机应用；当前构建未包含原生 helper。"
+      />
+    )
+  }
+  const permissions = info.permissions
+  const rows: Array<{ key: 'accessibility' | 'screenRecording'; label: string; hint: string }> = [
+    {
+      key: 'accessibility',
+      label: '辅助功能',
+      hint: '读取窗口结构、点击元素和发送键盘输入都需要这项权限。'
+    },
+    {
+      key: 'screenRecording',
+      label: '屏幕与系统录制',
+      hint: '观察窗口时截取目标窗口画面并定位窗口；缺少时无法观察或执行电脑操作。'
+    }
+  ]
+  return (
+    <>
+      <SectionHead
+        title="电脑操控"
+        hint="模型通过 computer_list_apps、computer_observe、computer_act 操作本机应用。终端与 Pi Desktop 自身始终被排除。"
+        action={
+          info.enabled ? (
+            <button
+              className="settings-ghost is-icon"
+              type="button"
+              title="刷新授权状态"
+              disabled={refreshing}
+              onClick={() => {
+                setRefreshing(true)
+                send({ type: 'computer-use-refresh' })
+              }}
+            >
+              <Icon name="refresh" size={14} />
+            </button>
+          ) : undefined
+        }
+      />
+      {!info.enabled ? (
+        <div className="settings-warnings">
+          <div>当前平台或构建不支持电脑控制（仅 macOS 且需要随包编译的 helper）。</div>
+        </div>
+      ) : null}
+      {rows.map((row) => {
+        const granted = permissions ? permissions[row.key] : false
+        return (
+          <div className="settings-row" key={row.key}>
+            <div className="settings-row-main">
+              <div className="settings-row-title">{row.label}</div>
+              <div className="settings-row-sub">
+                {row.hint}
+                {info.appName ? ` 在系统设置中授权「${info.appName}」，不是「Pi Desktop」。` : ''}
+              </div>
+            </div>
+            <div className="settings-actions">
+              <span className={`tag ${granted ? 'is-accent' : ''}`}>{granted ? '已授权' : '未授权'}</span>
+              {!granted ? (
+                <button
+                  className="settings-button"
+                  type="button"
+                  onClick={() => send({ type: 'computer-use-permission', permission: row.key })}
+                >
+                  申请权限
+                </button>
+              ) : null}
+            </div>
+          </div>
+        )
+      })}
+      <div className="settings-subhead">已允许观察的应用</div>
+      {info.allowedApps.length === 0 ? (
+        <div className="settings-muted">还没有记住任何应用；观察时选择“本会话允许”后会出现在这里。</div>
+      ) : (
+        info.allowedApps.map((app) => (
+          <div className="settings-row" key={app}>
+            <div className="settings-row-main">
+              <div className="settings-row-title mono">{app}</div>
+            </div>
+            <div className="settings-actions">
+              <button
+                className="settings-ghost"
+                type="button"
+                onClick={() => send({ type: 'computer-use-forget-app', app })}
+              >
+                移除授权
+              </button>
+            </div>
+          </div>
+        ))
+      )}
+      <div className="settings-muted">
+        权限弹窗仍需在系统设置中由你本人确认；动作审批与观察授权互相独立。请求批准和自动审批模式下动作每次都要确认，完全权限模式沿用现有免审批规则，原生保护名单仍然生效。
+      </div>
+    </>
+  )
+}
+
 function McpTab({ snapshot }: { snapshot: SettingsSnapshot }): ReactElement {
   const reloadSession = useAppStore((state) => state.reloadSession)
   const addMcpServer = useAppStore((state) => state.addMcpServer)
@@ -3499,6 +3621,7 @@ export function SettingsPanel(): ReactElement | null {
                   {tab === 'models' ? <ModelsTab snapshot={settings} /> : null}
                   {tab === 'skills' ? <SkillsTab snapshot={settings} /> : null}
                   {tab === 'subagents' ? <SubagentsTab snapshot={settings} /> : null}
+                  {tab === 'computer-use' ? <ComputerUseTab snapshot={settings} /> : null}
                   {tab === 'plugin-manage' ? <PluginManageTab snapshot={settings} /> : null}
                   {tab === 'plugin-market' ? <PluginMarketTab /> : null}
                   {tab === 'mcp' ? <McpTab snapshot={settings} /> : null}

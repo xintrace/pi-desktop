@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 import { useAppStore, type ThemeMode } from '../../store/app-store'
 import { THEME_PRESETS } from '../../lib/theme-presets'
 import { Icon } from '../Icon'
@@ -20,6 +21,11 @@ function SectionHead({ title, hint }: { title: string; hint?: string }): ReactEl
   )
 }
 
+const FONT_MENU_WIDTH = 240
+const FONT_MENU_MAX_HEIGHT = 320
+/** 搜索框 28 + 上下内边距 12 + 间距 6：留给列表的净高要扣掉 */
+const FONT_MENU_CHROME = 46
+
 /** 字体族选择：系统字体可能有近千个，下拉里带搜索框，只渲染前 200 条 */
 function FontPicker({
   value,
@@ -34,32 +40,94 @@ function FontPicker({
 }): ReactElement {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const boxRef = useRef<HTMLDivElement | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const [position, setPosition] = useState<{
+    top: number
+    left: number
+    width: number
+    maxHeight: number
+    listMaxHeight: number
+    transform: string
+  } | null>(null)
+
+  // 设置页本身是滚动容器，下拉若用绝对定位会被裁掉：改为挂到 body 上按触发器定位，
+  // 下方放不下就向上翻，并始终收在视口内
+  const place = useCallback((): void => {
+    const rect = triggerRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const width = Math.min(FONT_MENU_WIDTH, window.innerWidth - 16)
+    const below = window.innerHeight - rect.bottom - 12
+    const above = rect.top - 12
+    const useAbove = below < 200 && above > below
+    const space = Math.max(0, useAbove ? above : below)
+    // 窗口过矮时上下都放不下：退回贴视口顶部，按整窗高度收住，至少留出搜索框
+    const pinned = space < 120
+    const maxHeight = pinned
+      ? Math.min(FONT_MENU_MAX_HEIGHT, window.innerHeight - 16)
+      : Math.min(FONT_MENU_MAX_HEIGHT, space)
+    setPosition({
+      width,
+      left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
+      top: pinned ? 8 : useAbove ? rect.top - 6 : rect.bottom + 6,
+      maxHeight,
+      listMaxHeight: Math.max(0, maxHeight - FONT_MENU_CHROME),
+      transform: !pinned && useAbove ? 'translateY(-100%)' : ''
+    })
+  }, [])
 
   useEffect(() => {
     if (!open) return
     const onDown = (event: MouseEvent): void => {
-      if (boxRef.current?.contains(event.target as Node)) return
+      const target = event.target as Node
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return
       setOpen(false)
     }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [open])
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      setOpen(false)
+      triggerRef.current?.focus()
+    }
+    document.addEventListener('mousedown', onDown, true)
+    document.addEventListener('keydown', onKey, true)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      document.removeEventListener('mousedown', onDown, true)
+      document.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [open, place])
 
   useEffect(() => {
-    if (!open) setQuery('')
+    if (!open) {
+      setQuery('')
+      setPosition(null)
+    }
   }, [open])
 
   const keyword = query.trim().toLowerCase()
   const matched = (keyword ? fonts.filter((font) => font.toLowerCase().includes(keyword)) : fonts).slice(0, 200)
+  const close = (): void => {
+    setOpen(false)
+    triggerRef.current?.focus()
+  }
 
   return (
-    <div className="font-picker" ref={boxRef}>
+    <div className="font-picker">
       <button
+        ref={triggerRef}
         className={`font-trigger ${open ? 'is-open' : ''}`}
         type="button"
         title={value || fallback}
-        onClick={() => setOpen(!open)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => {
+          if (!open) place()
+          setOpen(!open)
+        }}
       >
         <span
           className={`font-trigger-name ${value ? '' : 'is-default'}`}
@@ -69,44 +137,66 @@ function FontPicker({
         </span>
         <Icon name="chevron-down" size={11} />
       </button>
-      {open ? (
-        <div className="font-menu">
-          <input
-            className="font-search"
-            placeholder="搜索字体"
-            value={query}
-            autoFocus
-            onChange={(event) => setQuery(event.target.value)}
-          />
-          <div className="font-list">
-            <button
-              className={`font-item ${value ? '' : 'is-active'}`}
-              type="button"
-              onClick={() => {
-                onChange('')
-                setOpen(false)
+      {open && position
+        ? createPortal(
+            <div
+              ref={menuRef}
+              className="font-menu"
+              style={{
+                top: position.top,
+                left: position.left,
+                width: position.width,
+                maxHeight: position.maxHeight,
+                transform: position.transform
               }}
             >
-              {fallback}
-            </button>
-            {matched.map((font) => (
-              <button
-                key={font}
-                className={`font-item ${font === value ? 'is-active' : ''}`}
-                type="button"
-                style={{ fontFamily: `"${font.replace(/"/g, '')}"` }}
-                onClick={() => {
-                  onChange(font)
-                  setOpen(false)
-                }}
+              <input
+                className="font-search"
+                placeholder="搜索字体"
+                value={query}
+                autoFocus
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              <div
+                className="font-list"
+                role="listbox"
+                aria-label="字体列表"
+                style={{ maxHeight: position.listMaxHeight }}
               >
-                {font}
-              </button>
-            ))}
-            {matched.length === 0 ? <div className="font-empty">没有匹配的字体</div> : null}
-          </div>
-        </div>
-      ) : null}
+                <button
+                  className={`font-item ${value ? '' : 'is-active'}`}
+                  type="button"
+                  role="option"
+                  aria-selected={!value}
+                  onClick={() => {
+                    onChange('')
+                    close()
+                  }}
+                >
+                  {fallback}
+                </button>
+                {matched.map((font) => (
+                  <button
+                    key={font}
+                    className={`font-item ${font === value ? 'is-active' : ''}`}
+                    type="button"
+                    role="option"
+                    aria-selected={font === value}
+                    style={{ fontFamily: `"${font.replace(/"/g, '')}"` }}
+                    onClick={() => {
+                      onChange(font)
+                      close()
+                    }}
+                  >
+                    {font}
+                  </button>
+                ))}
+                {matched.length === 0 ? <div className="font-empty">没有匹配的字体</div> : null}
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
     </div>
   )
 }
